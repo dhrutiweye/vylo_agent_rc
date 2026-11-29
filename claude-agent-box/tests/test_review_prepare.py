@@ -4,7 +4,6 @@ writing a real tar, so extraction is real. Everything stays in a temp dir.
   python3 -m unittest tests.test_review_prepare      (from the bundle directory)
 """
 import io
-import subprocess
 import json
 import os
 import sys
@@ -27,16 +26,15 @@ def read(path):
 
 
 class FakeRun:
-    def __init__(self, tmp, clone_exists=True, fail_on=None):
-        self.tmp, self.calls, self.fail_on = tmp, [], fail_on
+    def __init__(self, fail_on=None):
+        self.calls, self.stdins, self.fail_on = [], [], fail_on
 
     def __call__(self, argv, stdin=None):
         self.calls.append(list(argv))
+        self.stdins.append(stdin)
         joined = " ".join(argv)
         if self.fail_on and self.fail_on in joined:
             return 1, "SECRET OUTPUT"
-        if argv[0] == "tar":
-            return subprocess.run(argv).returncode, ""
         if "archive" in argv:
             out = [a for a in argv if a.startswith("--output=")][0].split("=", 1)[1]
             with tarfile.open(out, "w") as t:
@@ -79,13 +77,10 @@ class PrepareTests(unittest.TestCase):
         os.makedirs(self.root)
         self.cache = os.path.join(self.td.name, "cache")
         os.makedirs(self.cache)
-        p = mock.patch.object(rp, "CACHE_DIR", self.cache)
-        p.start()
-        self.addCleanup(p.stop)
 
     def go(self, run=None, gh=None, jira=None, **kw):
-        run = run or FakeRun(self.td.name)
-        d = rp.prepare(entry(), gh or FakeGH(), jira or FakeJira(), run, self.root, **kw)
+        run = run or FakeRun()
+        d = rp.prepare(entry(), gh or FakeGH(), jira or FakeJira(), run, self.root, cache_dir=self.cache, **kw)
         return d, run
 
     def test_run_dir_name_and_files(self):
@@ -126,6 +121,23 @@ class PrepareTests(unittest.TestCase):
         os.makedirs(os.path.join(self.cache, "voiceLog.git"))
         _, run = self.go()
         self.assertFalse([c for c in run.calls if "clone" in c])
+        self.assertTrue([c for c in run.calls if "fetch" in c])
+
+    def test_cache_dir_defaults_to_the_owners_home(self):
+        run = FakeRun(fail_on="archive")  # stop before anything is extracted; the earlier argv are what matter
+        with mock.patch.object(rp.os.path, "isdir", return_value=True):
+            with self.assertRaises(rp.PrepareError):
+                rp.prepare(entry(), FakeGH(), FakeJira(), run, self.root, owner="alice")
+        fetch = [c for c in run.calls if "fetch" in c][0]
+        self.assertEqual(fetch[:4], ["runuser", "-u", "alice", "--"])
+        self.assertIn("/home/alice/.cache/review-src/voiceLog.git", fetch)
+
+    def test_export_attributes_are_overridden_in_the_clone(self):
+        _, run = self.go()
+        clone = os.path.join(self.cache, "voiceLog.git")
+        i = run.calls.index(OWNER_PREFIX + ["tee", clone + "/info/attributes"])
+        self.assertEqual(run.stdins[i], "* -export-ignore -export-subst\n")
+        self.assertLess(i, [n for n, c in enumerate(run.calls) if "archive" in c][0])
 
     def test_jira_context_lists_only_frontend_siblings(self):
         gh = FakeGH()
@@ -173,6 +185,12 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(j.env["WE_ATLASSIAN_TOKEN"], "tok")
         self.assertEqual(j.env["WE_ATLASSIAN_URL"], "https://j")
 
+    def test_jira_unexpected_shape_is_PrepareError(self):
+        j = rp.Jira({"WE_ATLASSIAN_URL": "https://j", "WE_ATLASSIAN_USERNAME": "u", "WE_ATLASSIAN_TOKEN": "t"},
+                    lambda url: {"fields": {"parent": {"id": "1"}}})
+        with self.assertRaises(rp.PrepareError):
+            j.context("VOIC-1")
+
     def test_jira_error_never_contains_token(self):
         def http(url):
             raise OSError("boom TOK")
@@ -217,8 +235,89 @@ class PrepareTests(unittest.TestCase):
     def test_failed_command_raises_without_leaking_output(self):
         for fail in ("fetch", "archive", " diff "):
             with self.assertRaises(rp.PrepareError) as cm:
-                self.go(run=FakeRun(self.td.name, fail_on=fail))
+                self.go(run=FakeRun(fail_on=fail))
             self.assertNotIn("SECRET", str(cm.exception))
+
+
+def make_tar(path, members):
+    """members: (name, kind, data_or_target). kind: file | sym | hard | dev | fifo | dir."""
+    with tarfile.open(path, "w") as t:
+        for name, kind, extra in members:
+            ti = tarfile.TarInfo(name)
+            if kind == "file":
+                ti.size = len(extra)
+                ti.mode = 0o4755
+                ti.uid = 1234
+                t.addfile(ti, io.BytesIO(extra))
+                continue
+            ti.mode = 0o755
+            ti.type = {"sym": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE, "dev": tarfile.CHRTYPE,
+                       "fifo": tarfile.FIFOTYPE, "dir": tarfile.DIRTYPE}[kind]
+            if kind in ("sym", "hard"):
+                ti.linkname = extra
+            t.addfile(ti)
+
+
+class ExtractTests(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.dest = os.path.join(self.td.name, "dest")
+        os.makedirs(self.dest)
+        self.outside = os.path.join(self.td.name, "outside")
+        os.makedirs(self.outside)
+        self.tar = os.path.join(self.td.name, "t.tar")
+
+    def paths(self):
+        # run both the stdlib "data" filter (where it exists) and our own check
+        yield "data_filter", mock.patch.object(rp.tarfile, "data_filter", rp.tarfile.data_filter, create=True)
+        yield "fallback", mock.patch.object(rp.tarfile, "data_filter", None, create=True)
+
+    def refused(self, members, secret_target=None, fallback_only=False):
+        make_tar(self.tar, members)
+        for label, patch in self.paths():
+            if fallback_only and label == "data_filter":
+                continue  # the stdlib filter confines an absolute name under dest instead of refusing it
+            with self.subTest(label), patch:
+                with self.assertRaises(rp.PrepareError) as cm:
+                    rp.extract_tree(self.tar, self.dest)
+                if secret_target:
+                    self.assertNotIn(secret_target, str(cm.exception))
+                self.assertEqual(os.listdir(self.outside), [])
+
+    def test_symlink_then_file_escape_is_refused_and_writes_nothing_outside(self):
+        self.refused([("x", "sym", self.outside), ("x/y", "file", b"pwn")], secret_target=self.outside)
+
+    def test_relative_symlink_escape_then_file_is_refused(self):
+        self.refused([("a", "sym", "../outside"), ("a/y", "file", b"pwn")])
+
+    def test_absolute_and_dotdot_names_are_refused(self):
+        self.refused([("/etc/x", "file", b"p")], fallback_only=True)
+        self.refused([("a/../../x", "file", b"p")])
+
+    def test_symlink_and_hardlink_targets_outside_are_refused(self):
+        self.refused([("l", "sym", "/etc/passwd")])
+        self.refused([("l", "sym", "../../etc")])
+        self.refused([("l", "hard", "/etc/passwd")])
+        self.refused([("l", "hard", "../x")])
+
+    def test_devices_and_fifos_are_refused(self):
+        self.refused([("d", "dev", None)])
+        self.refused([("f", "fifo", None)])
+
+    def test_normal_archive_extracts_without_owner_or_setuid(self):
+        make_tar(self.tar, [("src", "dir", None), ("src/A.java", "file", b"class A {}"),
+                            ("link", "sym", "src/A.java")])
+        for label, patch in self.paths():
+            with self.subTest(label), patch:
+                dest = os.path.join(self.dest, label)
+                os.makedirs(dest)
+                rp.extract_tree(self.tar, dest)
+                self.assertEqual(read(dest + "/src/A.java"), "class A {}")
+                self.assertTrue(os.path.islink(dest + "/link"))
+                self.assertEqual(os.stat(dest + "/src/A.java").st_mode & 0o7000, 0)
+                if os.geteuid() != 0:
+                    self.assertEqual(os.stat(dest + "/src/A.java").st_uid, os.geteuid())
 
 
 if __name__ == "__main__":

@@ -9,9 +9,9 @@ import json
 import os
 import re
 import shutil
+import tarfile
 import urllib.parse
 
-CACHE_DIR = "/home/dhrutiman/.cache/review-src"
 MIRRORS = "/srv/vylo/mirrors"
 VOIC_KEY = re.compile(r"\bVOIC-\d+\b")
 
@@ -30,7 +30,7 @@ class Jira:
     @classmethod
     def from_file(cls, path, http=None):
         env = {}
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
@@ -59,9 +59,15 @@ class Jira:
         try:
             return self._http(url)
         except Exception as e:  # the token is in the headers, so say only the type
-            raise PrepareError("jira request failed (%s): %s" % (type(e).__name__, path.split("?")[0]))
+            raise PrepareError("jira request failed (%s): %s" % (type(e).__name__, path.split("?")[0])) from None
 
     def context(self, key):
+        try:
+            return self._context(key)
+        except (KeyError, TypeError, AttributeError, ValueError):
+            raise PrepareError("unexpected answer from jira for %s" % key) from None
+
+    def _context(self, key):
         issue = self._get("/rest/api/3/issue/%s?fields=summary,status,issuetype,labels,assignee,parent" % key)
         parent_ref = (issue.get("fields") or {}).get("parent")
         if not parent_ref:
@@ -83,7 +89,64 @@ def _check(rc_out, argv):
     return out
 
 
-def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutiman-review"):
+def _refuse(member):
+    raise PrepareError("unsafe archive member refused: %s" % member)
+
+
+def _within(path):
+    """A relative path that stays inside the tree it is resolved against."""
+    n = os.path.normpath(path)
+    return not os.path.isabs(path) and n != ".." and not n.startswith("../")
+
+
+def _checked_members(tar):
+    """The members of `tar`, or PrepareError naming the first unsafe one (never its link target).
+
+    Refuses absolute or `..` names, links leaving the tree, devices and fifos, and any member written through an
+    earlier link. Owners and setuid/setgid/sticky bits are dropped from what is returned.
+    """
+    links, members = set(), []
+    for m in tar.getmembers():
+        name = os.path.normpath(m.name)
+        if os.path.isabs(m.name) or not _within(m.name) or ".." in m.name.split("/"):
+            _refuse(m.name)
+        if m.isdev() or m.isfifo():
+            _refuse(m.name)
+        parts = name.split("/")
+        if any("/".join(parts[:i]) in links for i in range(1, len(parts))):
+            _refuse(m.name)
+        if m.issym():
+            if not _within(os.path.join(os.path.dirname(name), m.linkname)) or os.path.isabs(m.linkname):
+                _refuse(m.name)
+            links.add(name)
+        elif m.islnk():
+            if not _within(m.linkname):
+                _refuse(m.name)
+            links.add(name)
+        m.uid = m.gid = 0
+        m.uname = m.gname = ""
+        m.mode &= 0o777
+        members.append(m)
+    return members
+
+
+def extract_tree(tar_path, dest):
+    """Unpack the owner's `git archive` into dest without trusting it (the PR's author chose its contents)."""
+    try:
+        with tarfile.open(tar_path, "r:") as tar:
+            if getattr(tarfile, "data_filter", None) is not None:
+                tar.extractall(dest, filter="data")
+            else:
+                members = _checked_members(tar)
+                kw = {"filter": "fully_trusted"} if hasattr(tarfile, "fully_trusted_filter") else {}
+                tar.extractall(dest, members=members, **kw)
+    except tarfile.FilterError as e:
+        _refuse(getattr(getattr(e, "tarinfo", None), "name", "?"))
+    except (tarfile.TarError, OSError) as e:
+        raise PrepareError("could not unpack the source archive (%s)" % type(e).__name__) from None
+
+
+def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutiman-review", cache_dir=None):
     name = entry.repo.split("/", 1)[1]
     sha7 = entry.sha[:7]
     as_owner = ["runuser", "-u", owner, "--"]
@@ -94,10 +157,15 @@ def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutima
     def own(argv):
         return sh(as_owner + argv)
 
-    clone = os.path.join(CACHE_DIR, name + ".git")
+    cache_dir = cache_dir or "/home/%s/.cache/review-src" % owner
+    clone = os.path.join(cache_dir, name + ".git")
     if not os.path.isdir(clone):
         own(["git", "clone", "--bare", "%s/%s.git" % (MIRRORS, name), clone])
         own(["git", "-C", clone, "remote", "set-url", "origin", "https://github.com/%s.git" % entry.repo])
+    # the PR's own .gitattributes must not drop or rewrite files in the archive the reviewer reads
+    own(["mkdir", "-p", os.path.join(clone, "info")])
+    _check(run(as_owner + ["tee", os.path.join(clone, "info", "attributes")],
+               stdin="* -export-ignore -export-subst\n"), ["tee", "info/attributes"])
     own(["git", "-C", clone, "fetch", "origin", "+refs/pull/%d/head:refs/review/%d" % (entry.pr, entry.pr),
          "+refs/heads/master:refs/remotes/origin/master"])
 
@@ -108,10 +176,10 @@ def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutima
     os.makedirs(src)
     os.makedirs(os.path.join(run_dir, "out"))
 
-    tar = os.path.join(CACHE_DIR, "%s-%s.tar" % (name, sha7))
+    tar = os.path.join(cache_dir, "%s-%s.tar" % (name, sha7))
     own(["git", "-C", clone, "archive", "--format=tar", "--output=" + tar, entry.sha])
     try:
-        sh(["tar", "-xf", tar, "-C", src, "--no-same-owner"])
+        extract_tree(tar, src)
     finally:
         try:
             os.remove(tar)
@@ -123,10 +191,10 @@ def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutima
     files = {"pr.json": pr, "checks.json": gh.checks(entry.repo, entry.sha)}
     m = VOIC_KEY.search(pr.get("title") or "")
     files["jira.json"] = jira.context(m.group(0)) if m else {}
-    with open(os.path.join(run_dir, "in", "diff.patch"), "w") as f:
+    with open(os.path.join(run_dir, "in", "diff.patch"), "w", encoding="utf-8", errors="replace") as f:
         f.write(diff)
     for fname, data in files.items():
-        with open(os.path.join(run_dir, "in", fname), "w") as f:
+        with open(os.path.join(run_dir, "in", fname), "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
 
     sh(["chown", "-R", "root:" + review_user, run_dir])
