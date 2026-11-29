@@ -1156,8 +1156,13 @@ class TestOwnPR(Base):
         self.assertEqual([p[3] for p in self.host.gh.posted], ["COMMENT"])
         self.assertEqual(self.runner.offers._load(), {})
 
-    def test_a_name_that_only_differs_in_case_is_not_the_owner(self):
-        self.push(who="dhrutiman")
+    def test_the_owner_by_linux_user_name_counts(self):
+        self.host.units = 1
+        self.push(who="dhrutiman")      # the box's people store names the owner by their Linux user
+        self.assertEqual([e.pr for e in self.runner.queue.entries()], [7])
+
+    def test_another_name_is_not_the_owner(self):
+        self.push(who="dhrutiman-review")
         self.assertEqual(self.entries(), [])
 
 

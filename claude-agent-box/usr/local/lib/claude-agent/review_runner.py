@@ -256,7 +256,7 @@ class Runner:
             pr = self.host.gh.pr(repo, n)
         except review_github.GitHubError:
             return reply("Could not check that PR, try again.")
-        by_owner = who == owner               # the people-store name the bridge sends, matched exactly
+        by_owner = self._is_owner_name(who)
         own = self._is_own(pr)
         if pr["draft"] and not (by_owner and own):   # the owner may ask for a second opinion on their own draft
             return reply("#%d is a draft; ask again when it is ready." % n)
@@ -272,6 +272,11 @@ class Runner:
                 return reply("#%d was already reviewed at its latest commit." % n)
             return reply("#%d is already queued." % n)
         reply("Queued #%d for %s's agent (position %d)" % (n, owner, self._position(repo, n)))
+
+    def _is_owner_name(self, name):
+        """The bridge sends the people-store name (set by the box admin, never by a user); on this box the owner's is
+        their Linux user name, so both it and REVIEW_OWNER_NAME count, case-insensitively, like notify_person."""
+        return str(name).lower() in (str(self.cfg["REVIEW_OWNER_NAME"]).lower(), str(self.cfg["REVIEW_OWNER"]).lower())
 
     def _is_own(self, pr):
         """The owner's own PR (GitHub logins are case-insensitive)."""
@@ -437,7 +442,7 @@ class Runner:
                 self.host.notify(text)
                 text = suffix.lstrip()
         self.host.notify(text)
-        if entry.requested_by and entry.requested_by != self.cfg["REVIEW_OWNER_NAME"]:
+        if entry.requested_by and not self._is_owner_name(entry.requested_by):
             if self.dry_run:
                 text = "(dry run) Dhrutiman's agent finished reviewing #%d; nothing was posted." % n
             else:
