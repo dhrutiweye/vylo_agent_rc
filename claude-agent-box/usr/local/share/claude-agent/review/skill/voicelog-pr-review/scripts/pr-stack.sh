@@ -288,7 +288,9 @@ cmd_down_all() {
   while read -r id; do [ -n "$id" ] && { docker rm -f "$id" >/dev/null 2>&1 || true; }; done < <(docker ps -aq --filter "$lab" 2>/dev/null || true)
   while read -r v; do [ -n "$v" ] && [ "$v" != prreview-m2 ] && { docker volume rm -f "$v" >/dev/null 2>&1 || true; }; done < <(docker volume ls -q --filter "$lab" 2>/dev/null || true)
   docker network rm prreview-net >/dev/null 2>&1 || true
-  left=$(docker ps -aq --filter "$lab" 2>&1) || die "down-all could not check the stack: Docker is unreachable ($left)"
+  local err="$WORK/.down-all.err"
+  left=$(docker ps -aq --filter "$lab" 2>"$err") || die "down-all could not check the stack: Docker is unreachable ($(head -c 300 "$err" 2>/dev/null))"
+  rm -f "$err"
   [ -z "$left" ] || die "down-all: containers of the prreview project are still there after removal: $(echo "$left" | tr '\n' ' ')"
   say "stack down, volumes and images removed (the prreview-m2 Maven cache is kept)"
 }
