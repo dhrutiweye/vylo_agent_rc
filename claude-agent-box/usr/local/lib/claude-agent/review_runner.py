@@ -160,7 +160,8 @@ class Runner:
         self.queue = review_queue.Queue(os.path.join(self.base, "queue.json"), now)
         self.offers = review_approve.Offers(
             os.path.join(self.base, "offers.json"), now, dry_run=self.dry_run,
-            window_s=cfg["REVIEW_APPROVE_WINDOW_SECONDS"], repos=self.covered, approver=cfg["REVIEW_OWNER_NAME"])
+            window_s=cfg["REVIEW_APPROVE_WINDOW_SECONDS"], repos=self.covered, approver=cfg["REVIEW_OWNER_NAME"],
+            owner_login=cfg["REVIEW_GH_LOGIN"])
         self.handle = None
         self.current_entry = None
         self.state = self._read_state()
@@ -255,8 +256,8 @@ class Runner:
             pr = self.host.gh.pr(repo, n)
         except review_github.GitHubError:
             return reply("Could not check that PR, try again.")
-        by_owner = str(who).lower() == str(owner).lower()
-        own = pr["author"] == self.cfg["REVIEW_GH_LOGIN"]
+        by_owner = who == owner               # the people-store name the bridge sends, matched exactly
+        own = self._is_own(pr)
         if pr["draft"] and not (by_owner and own):   # the owner may ask for a second opinion on their own draft
             return reply("#%d is a draft; ask again when it is ready." % n)
         if pr["state"] != "open" or pr["merged"]:
@@ -271,6 +272,10 @@ class Runner:
                 return reply("#%d was already reviewed at its latest commit." % n)
             return reply("#%d is already queued." % n)
         reply("Queued #%d for %s's agent (position %d)" % (n, owner, self._position(repo, n)))
+
+    def _is_own(self, pr):
+        """The owner's own PR (GitHub logins are case-insensitive)."""
+        return str(pr.get("author", "")).lower() == str(self.cfg["REVIEW_GH_LOGIN"]).lower()
 
     def _position(self, repo, n):
         queued = sorted((e for e in self.queue.entries() if e.status == "queued"),
@@ -302,7 +307,7 @@ class Runner:
                 continue
             if live["state"] != "open" or live["merged"] or live["head_sha"] == sha:
                 continue
-            if live["author"] == self.cfg["REVIEW_GH_LOGIN"]:   # own PRs are reviewed only when the owner asks
+            if self._is_own(live):   # own PRs are reviewed only when the owner asks
                 continue
             self.queue.offer(review_queue.Entry(repo, n, live["head_sha"], "rereview", live["size"],
                                                 pushed_at=self.now()))
@@ -408,7 +413,7 @@ class Runner:
             self.queue.offer(review_queue.Entry(repo, n, pr["head_sha"], "rereview", pr["size"],
                                                 requested_by=entry.requested_by, pushed_at=self.now()))
             return
-        own = pr["author"] == self.cfg["REVIEW_GH_LOGIN"]
+        own = self._is_own(pr)
         # GitHub refuses REQUEST_CHANGES and APPROVE on your own PR: there it is a comment and no approval is offered
         event = "REQUEST_CHANGES" if result["verdict"] == "blocked" and not own else "COMMENT"
         body = review_result.review_body(result)
@@ -432,7 +437,7 @@ class Runner:
                 self.host.notify(text)
                 text = suffix.lstrip()
         self.host.notify(text)
-        if entry.requested_by and str(entry.requested_by).lower() != str(self.cfg["REVIEW_OWNER_NAME"]).lower():
+        if entry.requested_by and entry.requested_by != self.cfg["REVIEW_OWNER_NAME"]:
             if self.dry_run:
                 text = "(dry run) Dhrutiman's agent finished reviewing #%d; nothing was posted." % n
             else:

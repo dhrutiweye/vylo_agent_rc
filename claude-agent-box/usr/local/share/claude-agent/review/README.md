@@ -34,4 +34,4 @@ Risk R1b: docker is root-equivalent on this box, and the review user can now use
   memory gate.
 - You may send "review <link>" for your own PR, a draft included. GitHub lets nobody approve or request changes on
   their own PR, so it is posted as a comment and nothing is offered to approve. Colleagues still cannot queue your
-  PRs, and the poll never re-reviews them on its own.
+  PRs, and the poll never re-reviews them on its own (a push during the review you asked for is still reviewed).

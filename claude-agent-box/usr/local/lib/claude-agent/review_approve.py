@@ -20,9 +20,11 @@ CONFIRM = '#%d has %d blocker(s): %s — approve anyway? Reply "yes %d".'
 
 
 class Offers:
-    def __init__(self, path, now=time.time, dry_run=False, window_s=259200, repos=(), approver="Dhrutiman"):
+    def __init__(self, path, now=time.time, dry_run=False, window_s=259200, repos=(), approver="Dhrutiman",
+                 owner_login=None):
         self.path, self.now, self.dry_run = path, now, dry_run
         self.window_s, self.repos, self.approver = window_s, tuple(repos), approver
+        self.owner_login = (owner_login or "").lower()   # GitHub refuses an approval of your own PR
 
     # ------------------------------------------------------------------ storage
     def _load(self):
@@ -94,6 +96,9 @@ class Offers:
         if live["state"] != "open" or live["merged"]:
             self._drop(key)
             return "#%d is %s; nothing to approve." % (n, "merged" if live["merged"] else "closed")
+        if self.owner_login and str(live.get("author", "")).lower() == self.owner_login:
+            self._drop(key)
+            return "#%d is your own PR; nothing to approve." % n
         if live["head_sha"] != offer["sha"]:
             self._drop(key)
             self._requeue(queue, repo, n, live)

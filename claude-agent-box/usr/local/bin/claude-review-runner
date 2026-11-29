@@ -156,8 +156,9 @@ def main():
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    log.info("review runner started for %s on %s (dry run: %s, stack: %s)", cfg["REVIEW_OWNER"],
-             ",".join(cfg["REVIEW_REPOS"]), cfg["REVIEW_DRY_RUN"], cfg["REVIEW_STACK"])
+    log.info("review runner started for %s on %s (dry run: %s, stack: %s for %s)", cfg["REVIEW_OWNER"],
+             ",".join(cfg["REVIEW_REPOS"]), cfg["REVIEW_DRY_RUN"], cfg["REVIEW_STACK"],
+             ",".join(cfg["REVIEW_STACK_REPOS"]) or "no repo")
     while not stop.is_set():
         try:
             runner.tick()

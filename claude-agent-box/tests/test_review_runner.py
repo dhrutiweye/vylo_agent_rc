@@ -1149,3 +1149,26 @@ class TestOwnPR(Base):
         self.t[0] += 10_000
         self.runner.tick()
         self.assertEqual([(e.pr, e.sha) for e in self.runner.queue.entries() if e.status == "queued"], [])
+
+    def test_login_case_does_not_hide_an_own_pr(self):
+        self.host.gh.prs[(REPO, 7)] = pr_info(author="DhrutiWeye", draft=True)
+        self.run_own(True)
+        self.assertEqual([p[3] for p in self.host.gh.posted], ["COMMENT"])
+        self.assertEqual(self.runner.offers._load(), {})
+
+    def test_a_name_that_only_differs_in_case_is_not_the_owner(self):
+        self.push(who="dhrutiman")
+        self.assertEqual(self.entries(), [])
+
+
+class TestStackReposConfig(unittest.TestCase):
+    def test_multi_and_empty_values(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "r.env")
+            for line, want in (("REVIEW_STACK_REPOS=WeyeTech/voiceLog, WeyeTech/AudioVerse",
+                                ["WeyeTech/voiceLog", "WeyeTech/AudioVerse"]),
+                               ("REVIEW_STACK_REPOS=", [])):
+                with open(p, "w") as f:
+                    f.write(line + "\n")
+                self.assertEqual(review_config.load(p)["REVIEW_STACK_REPOS"], want)
+

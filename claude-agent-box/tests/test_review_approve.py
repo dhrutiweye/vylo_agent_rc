@@ -73,6 +73,16 @@ class T(unittest.TestCase):
         self.assertEqual(self.h("approve 5"), "Nothing waiting for #5.")  # offer dropped
         self.assertEqual(len(self.gh.posted), 1)
 
+    def test_an_offer_on_your_own_pr_never_approves(self):
+        for dry in (False, True):
+            with self.subTest(dry_run=dry):
+                o = self.mk(owner_login="DhrutiWeye", dry_run=dry)
+                self.gh.prs[(REPO, 5)]["author"] = "dhrutiweye"
+                o.offer(REPO, 5, SHA, [])
+                self.assertEqual(self.h("approve 5", o), "#5 is your own PR; nothing to approve.")
+                self.assertEqual(self.gh.posted, [])
+                self.assertEqual(self.h("approve 5", o), "Nothing waiting for #5.")   # offer dropped
+
     def test_head_moved_refuses_and_requeues(self):
         self.o.offer(REPO, 5, SHA, [])
         self.gh.set(REPO, 5, head=NEW, size=9)
