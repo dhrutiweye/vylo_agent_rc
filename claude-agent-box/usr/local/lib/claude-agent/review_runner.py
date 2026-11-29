@@ -255,11 +255,13 @@ class Runner:
             pr = self.host.gh.pr(repo, n)
         except review_github.GitHubError:
             return reply("Could not check that PR, try again.")
-        if pr["draft"]:
+        by_owner = str(who).lower() == str(owner).lower()
+        own = pr["author"] == self.cfg["REVIEW_GH_LOGIN"]
+        if pr["draft"] and not (by_owner and own):   # the owner may ask for a second opinion on their own draft
             return reply("#%d is a draft; ask again when it is ready." % n)
         if pr["state"] != "open" or pr["merged"]:
             return reply("#%d is %s." % (n, "merged" if pr["merged"] else "closed"))
-        if pr["author"] == self.cfg["REVIEW_GH_LOGIN"]:
+        if own and not by_owner:
             return reply("#%d is %s's own PR." % (n, owner))
         if pr["base"] != "master":
             return reply("#%d does not target master." % n)
@@ -299,6 +301,8 @@ class Runner:
                 log.warning("poll: could not read %s#%d: %s", repo, n, e)
                 continue
             if live["state"] != "open" or live["merged"] or live["head_sha"] == sha:
+                continue
+            if live["author"] == self.cfg["REVIEW_GH_LOGIN"]:   # own PRs are reviewed only when the owner asks
                 continue
             self.queue.offer(review_queue.Entry(repo, n, live["head_sha"], "rereview", live["size"],
                                                 pushed_at=self.now()))
@@ -404,19 +408,22 @@ class Runner:
             self.queue.offer(review_queue.Entry(repo, n, pr["head_sha"], "rereview", pr["size"],
                                                 requested_by=entry.requested_by, pushed_at=self.now()))
             return
-        event = "REQUEST_CHANGES" if result["verdict"] == "blocked" else "COMMENT"
+        own = pr["author"] == self.cfg["REVIEW_GH_LOGIN"]
+        # GitHub refuses REQUEST_CHANGES and APPROVE on your own PR: there it is a comment and no approval is offered
+        event = "REQUEST_CHANGES" if result["verdict"] == "blocked" and not own else "COMMENT"
         body = review_result.review_body(result)
         with open(os.path.join(cur["run_dir"], "review-body.md"), "w", encoding="utf-8") as f:
             f.write(body)
         if not self.dry_run and not self.host.gh.has_review_at(repo, n, sha):
             self.host.gh.post_review(repo, n, sha, event, body)
         report_path = self._copy_report(cur, body)
-        self.offers.offer(repo, n, sha, [b["title"] for b in result["blockers"]])
+        if not own:
+            self.offers.offer(repo, n, sha, [b["title"] for b in result["blockers"]])
         self.queue.mark(repo, n, sha, "done")
         if self.state.pop("resume_notice", None):
             self.host.notify("Reviews resumed.")
             self.state.pop("last_pause_reason", None)
-        text = review_result.chat_text(entry, pr, result, self.dry_run)
+        text = review_result.chat_text(entry, pr, result, self.dry_run, own=own)
         if report_path:
             suffix = " Report: ~/%s" % report_path
             if len(text) + len(suffix) <= MAX_CHAT_TOTAL:
@@ -425,7 +432,7 @@ class Runner:
                 self.host.notify(text)
                 text = suffix.lstrip()
         self.host.notify(text)
-        if entry.requested_by:
+        if entry.requested_by and str(entry.requested_by).lower() != str(self.cfg["REVIEW_OWNER_NAME"]).lower():
             if self.dry_run:
                 text = "(dry run) Dhrutiman's agent finished reviewing #%d; nothing was posted." % n
             else:
@@ -508,7 +515,7 @@ class Runner:
             return self._pause("jira")
         if self._waiting_for_ci(entry):
             return
-        if self.stack and not self._stack_ready_or_clear():
+        if self.stack and entry.repo in review_session.stack_repos(self.cfg) and not self._stack_ready_or_clear():
             return
         self.queue.mark(entry.repo, entry.pr, entry.sha, "running")
         try:

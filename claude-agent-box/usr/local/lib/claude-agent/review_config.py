@@ -11,6 +11,7 @@ DEFAULTS = {
     "REVIEW_GH_LOGIN": "dhrutiweye",
     "REVIEW_USER": "dhrutiman-review",
     "REVIEW_REPOS": "WeyeTech/voiceLog",
+    "REVIEW_STACK_REPOS": "WeyeTech/voiceLog",   # only these repos' PRs run on the test stack
     "REVIEW_STATE_DIR": "/var/lib/claude-review",
     "REVIEW_POLL_SECONDS": "1800",
     "REVIEW_DEBOUNCE_SECONDS": "600",
@@ -34,7 +35,7 @@ def _convert(key, value):
         return int(value)
     if key in ("REVIEW_DRY_RUN", "REVIEW_STACK"):
         return value.strip().lower() in ("1", "true", "yes")
-    if key == "REVIEW_REPOS":
+    if key in ("REVIEW_REPOS", "REVIEW_STACK_REPOS"):
         return [r.strip() for r in value.split(",") if r.strip()]
     return value
 

@@ -178,6 +178,17 @@ class TestChatText(unittest.TestCase):
             '#749 — request changes posted at a1b2c3d: 1) Red CI — make verify fails 2) No ownership test — GET /x/{id}. '
             'If a blocker is wrong, reply "approve 749".')
 
+    def test_chat_text_own_pr_offers_nothing_to_approve(self):
+        clean = rr.chat_text(entry(), PR, good(), False, own=True)
+        self.assertNotIn("approve 749", clean)
+        self.assertIn("your own PR, so there is nothing to approve", clean)
+        r = good(verdict="blocked", blockers=[{"title": "Race", "detail": "two writers"}])
+        blocked = rr.chat_text(entry(), PR, r, False, own=True)
+        self.assertNotIn("approve 749", blocked)
+        self.assertNotIn("request changes", blocked)
+        self.assertIn("blockers posted as a comment", blocked)
+        self.assertIn("Would post: COMMENT", rr.chat_text(entry(), PR, r, True, own=True))
+
     def test_newlines_are_stripped(self):
         r = good(decisions=[{"title": "A\nB", "question": "x\r\ny\n\nz"}])
         out = rr.chat_text(entry(), PR, r, False)
@@ -275,6 +286,8 @@ class TestUnattendedDoc(unittest.TestCase):
                        "make modules", "impact-playbook.md", "PR_REVIEW_WORK"):
             self.assertIn(needle, self.md)
         self.assertIn("Never use `dep-down.sh`", self.md)
+        self.assertIn("PR_STACK_OFF_REASON", self.md)
+        self.assertIn("no test stack for WeyeTech/AudioVerse", self.md)
         self.assertIn("Anything other than `prreview`", self.md)
         self.assertIn("only on `prreview-*` containers", self.md)
         for needle in ("`vylo-dev-*` become `prreview-*`", "`1808x` become `2808x`", "18090 becomes 28090",

@@ -100,6 +100,19 @@ class TestLaunchArgv(unittest.TestCase):
         self.assertIn("PR_STACK_PROJECT=prreview", env)
         self.assertIn("PR_REVIEW_WORK=/home/dhrutiman-review/.cache/prreview", env)
 
+    def test_stack_on_for_a_repo_without_a_stack_reads_only_and_says_why(self):
+        class AV:
+            repo, pr, sha = "WeyeTech/AudioVerse", 333, SHA
+        for limits in (dict(LIMITS, REVIEW_STACK=True),
+                       dict(LIMITS, REVIEW_STACK=True, REVIEW_STACK_REPOS=["WeyeTech/voiceLog"])):
+            argv = rs.launch_argv("/srv/runs/x-333-abcdef1", AV, limits)
+            env = [argv[i + 1] for i, a in enumerate(argv) if a == "--setenv"]
+            self.assertFalse([e for e in env if e.startswith(("PR_STACK_PROJECT", "PR_REVIEW_WORK"))])
+            self.assertIn("PR_STACK_OFF_REASON=no test stack for WeyeTech/AudioVerse", env)
+
+    def test_stack_off_sets_no_reason_either(self):
+        self.assertFalse([e for e in self._env(LIMITS) if e.startswith("PR_STACK_OFF_REASON")])
+
     def test_stack_off_sets_neither(self):
         for limits in (LIMITS, dict(LIMITS, REVIEW_STACK=False)):
             env = self._env(limits)

@@ -122,7 +122,7 @@ def _one_line(s):
     return " ".join(str(s).split())
 
 
-def chat_text(entry, pr, result, dry_run):
+def chat_text(entry, pr, result, dry_run, own=False):
     """The Chat message for Dhrutiman. Over 3000 characters it keeps the first sentence and the reply sentence and
     shrinks the decisions (clean) or blockers (blocked): to titles, then to as many titles as fit plus '+k more'."""
     n = entry.pr
@@ -132,10 +132,14 @@ def chat_text(entry, pr, result, dry_run):
         items = [(_one_line(b["title"]), _one_line(b["detail"])) for b in result["blockers"]]
         tail = ' If a blocker is wrong, reply "approve %d".' % n
         post = "REQUEST_CHANGES"
+        if own:
+            tail, post = " It is your own PR, so it went up as a comment and there is nothing to approve.", "COMMENT"
     else:
         items = [(_one_line(d["title"]), _one_line(d["question"])) for d in result["decisions"]]
         tail = ' Approving merges it. Reply "approve %d".' % n
         post = "COMMENT"
+        if own:
+            tail = " It is your own PR, so there is nothing to approve."
         reason = ("run on stack" if result["ran_on_stack"]
                   else "NOT run: %s" % _one_line(result["not_run_reason"])[:200])
         title = _one_line(pr.get("title", ""))[:200]
@@ -145,7 +149,8 @@ def chat_text(entry, pr, result, dry_run):
 
     def build(listing):
         if blocked:
-            return "%s#%d — request changes posted at %s: %s.%s%s" % (prefix, n, sha7, listing, tail, suffix)
+            what = "blockers posted as a comment" if own else "request changes posted"
+            return "%s#%d — %s at %s: %s.%s%s" % (prefix, n, what, sha7, listing, tail, suffix)
         mid = " Decisions: %s." % listing if listing else ""
         return "%s%s%s%s%s" % (prefix, head, mid, tail, suffix)
 

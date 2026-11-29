@@ -25,3 +25,13 @@ Teardown covers only the `prreview` compose project and the named `prreview` obj
 The Maven cache volume `prreview-m2` is shared by all PRs and is never removed by teardown. A PR could plant artefacts in it that a later PR's build uses (within R1b: the session already has Docker). Prune it by hand if it grows: `docker volume rm prreview-m2`.
 
 Risk R1b: docker is root-equivalent on this box, and the review user can now use it (accepted 29 Nov).
+
+## Other repos and your own PRs
+
+- Add a repo to `REVIEW_REPOS` (comma separated) to review it, then restart `claude-review-runner` and
+  `claude-agent-bridge` (the bot checks the list too). Only `REVIEW_STACK_REPOS` (voiceLog) runs on the test stack;
+  any other repo is reviewed by reading, its report says "no test stack for <repo>", and it never waits on the
+  memory gate.
+- You may send "review <link>" for your own PR, a draft included. GitHub lets nobody approve or request changes on
+  their own PR, so it is posted as a comment and nothing is offered to approve. Colleagues still cannot queue your
+  PRs, and the poll never re-reviews them on its own.

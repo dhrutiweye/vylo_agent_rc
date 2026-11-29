@@ -1052,3 +1052,100 @@ class TestState(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+AV = "WeyeTech/AudioVerse"
+
+
+class TestStackRepos(Base):
+    """REVIEW_STACK_REPOS: only those repos' PRs run on the stack; the others are reviewed reading-only."""
+    def setUp(self):
+        super().setUp()
+        self.cfg.update(REVIEW_STACK=True, REVIEW_REPOS=[REPO, AV], REVIEW_STACK_REPOS=[REPO])
+        self.runner = self.make_runner()
+        self.host.teardowns.clear()
+
+    def queue_pr(self, repo, pr=1, **kw):
+        self.host.gh.prs[(repo, pr)] = pr_info(**kw)
+        self.runner.queue.offer(rq.Entry(repo, pr, SHA, "push", 10, requested_by="Dhrutiman"))
+
+    def envs(self):
+        argv = self.host.launched[-1][0]
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "--setenv"]
+
+    def test_uncovered_repo_starts_below_the_gate_and_reads_only(self):
+        self.queue_pr(AV)
+        self.host.mem = 2.0
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+        env = self.envs()
+        self.assertFalse(any(e.startswith("PR_STACK_PROJECT=") for e in env))
+        self.assertIn("PR_STACK_OFF_REASON=no test stack for WeyeTech/AudioVerse", env)
+
+    def test_stack_repo_still_gated_and_gets_the_stack(self):
+        self.queue_pr(REPO)
+        self.host.mem = 2.0
+        self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.host.mem = 9.0
+        self.runner.tick()
+        self.assertIn("PR_STACK_PROJECT=prreview", self.envs())
+        self.assertFalse(any(e.startswith("PR_STACK_OFF_REASON=") for e in self.envs()))
+
+    def test_default_stack_repos_is_voicelog_only(self):
+        cfg = review_config.load(os.path.join(self.tmp.name, "none.env"))
+        self.assertEqual(cfg["REVIEW_STACK_REPOS"], ["WeyeTech/voiceLog"])
+
+
+class TestOwnPR(Base):
+    """The owner may ask for a review of their own PR, even a draft. GitHub lets nobody approve or request changes
+    on their own PR, so it is posted as a comment and no approval is offered."""
+    def setUp(self):
+        super().setUp()
+        self.host.gh.prs[(REPO, 7)] = pr_info(author="dhrutiweye", draft=True)
+
+    def push(self, who="Dhrutiman"):
+        self.host.inbox.append({"kind": "review", "repo": REPO, "pr": 7, "from": who})
+        self.runner.tick()
+
+    def test_owner_request_for_own_draft_is_queued(self):
+        self.host.units = 1
+        self.push()
+        self.assertEqual([(e.pr, e.source) for e in self.runner.queue.entries()], [(7, "push")])
+
+    def test_colleague_request_for_owners_pr_is_still_refused(self):
+        self.push(who="Priyanshu")
+        self.assertEqual(self.entries(), [])
+        self.assertIn("draft", self.host.person_notes[0][1])
+
+    def test_owner_request_for_someone_elses_draft_is_still_refused(self):
+        self.host.gh.prs[(REPO, 7)] = pr_info(draft=True)
+        self.push()
+        self.assertEqual(self.entries(), [])
+
+    def run_own(self, blocked):
+        self.blocked = blocked
+        self.push()
+        self.finish()
+        self.runner.tick()
+
+    def test_own_pr_blocked_is_posted_as_a_comment_without_an_offer(self):
+        self.run_own(True)
+        self.assertEqual([p[3] for p in self.host.gh.posted], ["COMMENT"])
+        self.assertNotIn('"approve 7"', " ".join(self.host.notes))
+        self.assertIn("your own PR", " ".join(self.host.notes))
+        self.assertEqual(self.host.person_notes[-1][0], "Dhrutiman")
+        self.assertIn("Queued", self.host.person_notes[-1][1])   # no second "reviewed #7" note to the owner
+        self.assertEqual(self.runner.offers._load(), {})          # nothing to approve
+
+    def test_own_pr_clean_is_posted_as_a_comment_without_an_offer(self):
+        self.run_own(False)
+        self.assertEqual([p[3] for p in self.host.gh.posted], ["COMMENT"])
+        self.assertNotIn('"approve 7"', " ".join(self.host.notes))
+
+    def test_own_pr_is_not_rereviewed_by_the_poll(self):
+        self.run_own(False)
+        self.host.gh.prs[(REPO, 7)] = pr_info(SHA2, author="dhrutiweye", draft=True)
+        self.t[0] += 10_000
+        self.runner.tick()
+        self.assertEqual([(e.pr, e.sha) for e in self.runner.queue.entries() if e.status == "queued"], [])

@@ -13,6 +13,12 @@ SIGNIN_TEXT = ("not logged in", "login expired", "oauth token revoked", "failed 
 USAGE_TEXT = ("session limit", "usage limit", "hit your", "request rejected (429)", "temporarily limiting", "rate limit")
 
 
+def stack_repos(limits):
+    """The repos whose PRs run on the test stack (REVIEW_STACK_REPOS), voiceLog when unset."""
+    repos = limits.get("REVIEW_STACK_REPOS", ["WeyeTech/voiceLog"])
+    return [repos] if isinstance(repos, str) else list(repos)
+
+
 def launch_argv(run_dir, entry, limits):
     """`limits` is the runner config (REVIEW_USER, REVIEW_OWNER, REVIEW_STATE_DIR, REVIEW_MEMORY_MAX, REVIEW_RUN_TIMEOUT_SECONDS, REVIEW_MAX_TURNS).
     The token is root-only at <REVIEW_STATE_DIR>/<owner>/review-token and reaches review-exec as a systemd credential
@@ -32,7 +38,10 @@ def launch_argv(run_dir, entry, limits):
            "-p", "Nice=10", "-p", "IOWeight=50",
            "-p", "LoadCredential=review-token:%s/%s/review-token" % (limits["REVIEW_STATE_DIR"], limits["REVIEW_OWNER"])]
     if limits.get("REVIEW_STACK"):
-        env += ["PR_STACK_PROJECT=prreview", "PR_REVIEW_WORK=%s/.cache/prreview" % home]
+        if entry.repo in stack_repos(limits):
+            env += ["PR_STACK_PROJECT=prreview", "PR_REVIEW_WORK=%s/.cache/prreview" % home]
+        else:   # the test stack builds voiceLog only: this PR is reviewed by reading, and says why
+            env += ["PR_STACK_OFF_REASON=no test stack for %s" % entry.repo]
     for e in env:
         cmd += ["--setenv", e]
     return cmd + ["/usr/local/bin/review-exec"]

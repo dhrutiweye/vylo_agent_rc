@@ -111,8 +111,10 @@ Run `echo "$PR_STACK_PROJECT"` first. `prreview` means the stack is **on**. Anyt
 ### Stack off: reading only
 
 You never run the stack. Never start Docker, never run a Maven build, never run tests, never run anything from the
-PR. Write `ran_on_stack: false` and `not_run_reason: "stack not enabled yet"`. Everything you report is reasoned
-from reading, or read from `checks.json`. Say so.
+PR. Write `ran_on_stack: false` and `not_run_reason: "stack not enabled yet"` — or, when `echo "$PR_STACK_OFF_REASON"`
+prints something (the stack is on but builds only voiceLog, so this repo's PRs are read, not run), that exact text,
+for example `"no test stack for WeyeTech/AudioVerse"`. Everything you report is reasoned from reading, or read from
+`checks.json`. Say so.
 
 ### Stack on: run the PR
 
@@ -191,7 +193,7 @@ One JSON object with exactly these top-level keys, and no others:
 - `verdict`: `"blocked"` if and only if `blockers` is not empty, else `"clean"`.
 - `ran_on_stack`: `true` only when the stack came up and at least one request ran against it, else `false`.
 - `not_run_reason`: `null` when `ran_on_stack` is true. Otherwise exactly one of `"stack not enabled yet"` (stack
-  off), `"stack did not start: <service or step>"`, `"build failed: <one line>"` or
+  off), the text of `$PR_STACK_OFF_REASON` (`"no test stack for <repo>"`, when it is set), `"stack did not start: <service or step>"`, `"build failed: <one line>"` or
   `"nothing exercisable on the stack: <why>"` (`up-dir` succeeded but no request could exercise the change, for
   example only settings endpoints or pipeline-only behaviour). Never empty when `false`.
 - `blockers`: a list of `{"title": <at most 120 characters>, "detail": <text>}`.
@@ -265,8 +267,9 @@ That view never goes into `review_body`, where decisions are questions only.
 
 If you cannot complete the review, still write `out/report.md` (a short one is fine) and a valid `out/result.json`.
 The head SHA is always known: it is stated in your prompt and in `in/pr.json`. Write exactly this, with the real
-`sha`, the real reason and the real absolute path. Keep `"stack not enabled yet"` unless the stack ran or failed to
-start; then use the honest `ran_on_stack` and `not_run_reason` from above:
+`sha`, the real reason and the real absolute path. Keep `"stack not enabled yet"` (or the text of
+`$PR_STACK_OFF_REASON` when it is set) unless the stack ran or failed to start; then use the honest `ran_on_stack`
+and `not_run_reason` from above:
 
 ```json
 {
