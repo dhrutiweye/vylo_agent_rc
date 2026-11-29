@@ -12,7 +12,8 @@ State under <REVIEW_STATE_DIR>/<owner>/: queue.json, offers.json, runner.json
 ({last_poll, pause, current, resume_notice, last_pause_reason}), inbox/ (bridge) and runs/ (run folders).
 
 `host` provides: gh, jira, run(argv, stdin=None), notify(text), notify_person(name, text), read_inbox(),
-launch(argv, out_path) -> handle.poll(), running_review_units(), uid(user), owner_home(), owner_ids() -> (uid, gid), gh_ok(), jira_ok().
+launch(argv, out_path) -> handle.poll(), running_review_units(), mem_available_gb(), disk_free_gb(),
+teardown() -> bool (the stack down; never raises), uid(user), owner_home(), owner_ids() -> (uid, gid), gh_ok(), jira_ok().
 Stdlib only.
 """
 import json
@@ -148,6 +149,7 @@ class Runner:
     def __init__(self, host, cfg, now=time.time):
         self.host, self.cfg, self.now = host, cfg, now
         self.dry_run = bool(cfg["REVIEW_DRY_RUN"])
+        self.stack = bool(cfg.get("REVIEW_STACK"))
         self.base = os.path.join(cfg["REVIEW_STATE_DIR"], cfg["REVIEW_OWNER"])
         self.runs_dir = os.path.join(self.base, "runs")
         for d in (self.base, self.runs_dir):
@@ -164,6 +166,9 @@ class Runner:
         self.state = self._read_state()
         self.queue.recover()          # a run the restart cut off is queued again
         self.state["current"] = None  # and its unit, if still alive, is seen by running_review_units()
+        self._wait_logged = False
+        if self.stack and self.host.running_review_units() == 0:
+            self._teardown()          # whatever a crash left of the stack
         self._prune()
         self._save_state()
 
@@ -315,9 +320,37 @@ class Runner:
             log.exception("review of #%d: internal error", entry.pr)
             self._fail(entry, "internal error")
         finally:
+            self._teardown()
             self._remove_inputs(cur["run_dir"])
             self.state["current"] = None
             self._save_state()
+
+    def _teardown(self):
+        """The stack comes down whenever a run ends, whatever the outcome. Never changes an entry's outcome."""
+        if not self.stack:
+            return
+        try:
+            if not self.host.teardown():
+                log.warning("stack teardown failed")
+        except Exception:  # noqa: BLE001
+            log.exception("stack teardown raised")
+
+    def _stack_ready(self):
+        """False (and one log line per wait) while free memory or disk is under the gate."""
+        mem, disk = self.host.mem_available_gb(), self.host.disk_free_gb()
+        need_mem, need_disk = self.cfg["REVIEW_MIN_MEM_GB"], self.cfg["REVIEW_MIN_DISK_GB"]
+        if mem >= need_mem and disk >= need_disk:
+            self._wait_logged = False
+            return True
+        if not self._wait_logged:
+            self._wait_logged = True
+            low = []
+            if mem < need_mem:
+                low.append("memory %.1f GB < %d GB" % (mem, need_mem))
+            if disk < need_disk:
+                low.append("disk %.1f GB < %d GB" % (disk, need_disk))
+            log.info("waiting for memory/disk: %s", ", ".join(low))
+        return False
 
     def _finish(self, entry, cur, rc):
         try:
@@ -460,6 +493,8 @@ class Runner:
         if not self.host.jira_ok():
             return self._pause("jira")
         if self._waiting_for_ci(entry):
+            return
+        if self.stack and not self._stack_ready():
             return
         self.queue.mark(entry.repo, entry.pr, entry.sha, "running")
         try:

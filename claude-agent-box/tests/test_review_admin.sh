@@ -66,7 +66,8 @@ bash "$A" dhrutiman extra >/dev/null 2>&1; [ $? != 0 ]; ok $? "an extra argument
 out=$(bash "$A" dhrutiman 2>&1); ok $? "first run succeeds ($out)"
 H=$T/root/home/dhrutiman-review
 grep -q 'useradd -m -s /bin/bash' "$STUB_LOG" && grep -q 'usermod -L dhrutiman-review' "$STUB_LOG"; ok $? "user created, password locked"
-! grep -qE 'docker|usermod -aG' "$STUB_LOG"; ok $? "never added to the docker group"
+! grep -qE 'docker|usermod -aG' "$STUB_LOG"; ok $? "REVIEW_STACK off (no env file): never added to the docker group"
+[[ $out == *"REVIEW_STACK=1"* ]]; ok $? "off: prints how to turn the stack on"
 [ "$(mode "$H")" = 700 ]; ok $? "the review home is 700"
 [ ! -e "$H/.claude" ] && [ -z "$(ls -A "$H")" ]; ok $? "nothing created under the review home (no .claude, no skill copy)"
 ! grep -q "$H" "$STUB_LOG" || ! grep -E "chown .*$H" "$STUB_LOG" >/dev/null; ok $? "root never chowned anything in the review home"
@@ -80,6 +81,18 @@ mkdir -p "$H/.local/bin"; cp "$T/planted"/* "$H/.local/bin/"; : >"$STUB_LOG"
 bash "$A" dhrutiman >/dev/null 2>&1; ok $? "second run succeeds"
 ! grep -q useradd "$STUB_LOG"; ok $? "second run: no new user"
 [ ! -e "$T/planted.log" ]; ok $? "add-review-user.sh ran none of the planted programs"
+
+ENVF=$T/root/etc/claude-code/review-runner.env; mkdir -p "$(dirname "$ENVF")"
+for off in "REVIEW_STACK=0" "# REVIEW_STACK=1" "REVIEW_STACK=maybe" ""; do
+  printf '%s\n' "$off" >"$ENVF"; : >"$STUB_LOG"; bash "$A" dhrutiman >/dev/null 2>&1
+  ! grep -qE 'docker|usermod -aG' "$STUB_LOG"; ok $? "REVIEW_STACK off ('$off'): never added to the docker group"
+done
+for on in "REVIEW_STACK=1" "REVIEW_STACK = true" "REVIEW_STACK=YES"; do
+  printf 'REVIEW_DRY_RUN=1\n%s\n' "$on" >"$ENVF"; : >"$STUB_LOG"; out=$(bash "$A" dhrutiman 2>&1)
+  grep -q '^usermod -aG docker dhrutiman-review$' "$STUB_LOG"; ok $? "REVIEW_STACK on ('$on'): added to the docker group"
+  [[ $out == *"dhrutiman-review is in the docker group"* && $out == *"R1b"* ]]; ok $? "on: prints the docker note"
+done
+rm -f "$ENVF"; : >"$STUB_LOG"
 
 echo "== set-review-token.sh"
 : >"$STUB_LOG"; rm -f "$T/claude.env" "$T/claude.argv"

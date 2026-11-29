@@ -31,6 +31,8 @@ def launch_argv(run_dir, entry, limits):
            "-p", "MemoryMax=" + str(limits["REVIEW_MEMORY_MAX"]), "-p", "RuntimeMaxSec=%d" % (timeout + 60),
            "-p", "Nice=10", "-p", "IOWeight=50",
            "-p", "LoadCredential=review-token:%s/%s/review-token" % (limits["REVIEW_STATE_DIR"], limits["REVIEW_OWNER"])]
+    if limits.get("REVIEW_STACK"):
+        env += ["PR_STACK_PROJECT=prreview", "PR_REVIEW_WORK=%s/.cache/prreview" % home]
     for e in env:
         cmd += ["--setenv", e]
     return cmd + ["/usr/local/bin/review-exec"]

@@ -23,13 +23,16 @@ DEFAULTS = {
     "REVIEW_APPROVE_WINDOW_SECONDS": "259200",
     "REVIEW_PAUSE_RETRY_SECONDS": "1800",
     "REVIEW_DRY_RUN": "1",
+    "REVIEW_STACK": "0",
+    "REVIEW_MIN_MEM_GB": "6",
+    "REVIEW_MIN_DISK_GB": "10",
 }
 
 
 def _convert(key, value):
     if key.endswith("_SECONDS") or key == "REVIEW_MAX_TURNS" or key.startswith("REVIEW_MIN_"):
         return int(value)
-    if key == "REVIEW_DRY_RUN":
+    if key in ("REVIEW_DRY_RUN", "REVIEW_STACK"):
         return value.strip().lower() in ("1", "true", "yes")
     if key == "REVIEW_REPOS":
         return [r.strip() for r in value.split(",") if r.strip()]

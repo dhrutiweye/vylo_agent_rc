@@ -91,6 +91,20 @@ class TestLaunchArgv(unittest.TestCase):
         self.assertEqual(argv[-1], "/usr/local/bin/review-exec")
         self.assertFalse([a for a in argv if "review-token" in a and not a.startswith("LoadCredential=review-token:")])
 
+    def _env(self, limits):
+        argv = rs.launch_argv("/srv/runs/x-749-abcdef1", Entry, limits)
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "--setenv"]
+
+    def test_stack_on_sets_project_and_work_dir(self):
+        env = self._env(dict(LIMITS, REVIEW_STACK=True))
+        self.assertIn("PR_STACK_PROJECT=prreview", env)
+        self.assertIn("PR_REVIEW_WORK=/home/dhrutiman-review/.cache/prreview", env)
+
+    def test_stack_off_sets_neither(self):
+        for limits in (LIMITS, dict(LIMITS, REVIEW_STACK=False)):
+            env = self._env(limits)
+            self.assertFalse([e for e in env if e.startswith(("PR_STACK_PROJECT", "PR_REVIEW_WORK"))])
+
 
 def load_exec():
     path = os.path.join(HERE, "..", "usr", "local", "bin", "review-exec")

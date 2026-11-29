@@ -4,7 +4,7 @@
 #   sudo add-review-user.sh <owner>
 #
 # <owner> is an existing Linux user (the person the agent reviews for, e.g. dhrutiman). The review user is <owner>-review:
-# no password, home mode 700, NOT in the docker group (Plan 2 decides that), and no GitHub, Jira or LiteLLM credential.
+# no password, home mode 700, in the docker group ONLY when REVIEW_STACK=1 in /etc/claude-code/review-runner.env, and no GitHub, Jira or LiteLLM credential.
 #
 # Root never writes into, or trusts, anything the review user can write (it runs untrusted PR code): this script touches
 # the review user's home only to chmod 700 it right after useradd made it. The skill is read from the root-owned
@@ -48,8 +48,20 @@ else
   echo "warning: lock-box-rules is not installed; run install-box.sh, then: sudo lock-box-rules $REVIEW" >&2
 fi
 
+STACK=0   # REVIEW_STACK from the runner's env file: same KEY=VALUE reading as the runner (last line wins, truthy 1/true/yes)
+if [ -f "$X/etc/claude-code/review-runner.env" ]; then
+  v=$(sed -n 's/^[[:space:]]*REVIEW_STACK[[:space:]]*=[[:space:]]*//p' "$X/etc/claude-code/review-runner.env" | tail -n 1 | tr -d '[:space:]' | tr 'A-Z' 'a-z')
+  case $v in 1|true|yes) STACK=1 ;; esac
+fi
+if [ "$STACK" = 1 ]; then
+  usermod -aG docker "$REVIEW"
+  echo "$REVIEW is in the docker group: review sessions can run the test stack. Docker is root-equivalent on this box (risk R1b, accepted 29 Nov)."
+else
+  echo "To let reviews run the test stack: set REVIEW_STACK=1 in /etc/claude-code/review-runner.env, rerun this script, restart claude-review-runner."
+fi
+
 HAVE_CLAUDE=0; [ -x "$HOME_DIR/.local/bin/claude" ] || [ -x /usr/local/bin/claude ] && HAVE_CLAUDE=1 || true
-echo "Review user $REVIEW is ready (no password, not in the docker group)."
+echo "Review user $REVIEW is ready (no password)."
 [ "$HAVE_CLAUDE" = 1 ] || echo "Next: install Claude Code for $REVIEW:  sudo runuser -u $REVIEW -- env HOME=/home/$REVIEW sh -c 'curl -fsSL https://claude.ai/install.sh | bash'"
 cat <<MSG
 Next: sudo set-review-token.sh $OWNER      (the value of 'claude setup-token' run on $OWNER's Claude account)

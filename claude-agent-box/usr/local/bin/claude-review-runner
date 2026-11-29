@@ -102,6 +102,42 @@ class SystemHost:
     def running_review_units(self):
         return review_runner.running_review_units(self.cfg["REVIEW_USER"])
 
+    def mem_available_gb(self):
+        """MemAvailable from /proc/meminfo; 0 if it cannot be read (the gate then waits)."""
+        try:
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        return int(line.split()[1]) / 1024 / 1024
+        except (OSError, ValueError, IndexError):
+            pass
+        return 0.0
+
+    def disk_free_gb(self):
+        try:
+            st = os.statvfs("/")
+            return st.f_bavail * st.f_frsize / 1024 ** 3
+        except OSError:
+            return 0.0
+
+    def teardown(self):
+        """The review stack down (containers, volumes, images, build copies), as the review user. No secret is passed."""
+        u = self.cfg["REVIEW_USER"]
+        home = "/home/" + u
+        argv = ["runuser", "-u", u, "--", "env", "-i", "HOME=" + home, "USER=" + u,
+                "PATH=/usr/local/bin:/usr/bin:/bin", "PR_STACK_PROJECT=prreview",
+                "PR_REVIEW_WORK=" + home + "/.cache/prreview",
+                "/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/pr-stack.sh", "down-all"]
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=300, cwd="/")
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("stack teardown failed: %s", e)
+            return False
+        if r.returncode != 0:
+            log.warning("stack teardown exited %d: %s", r.returncode, (r.stderr or r.stdout).strip()[-300:])
+            return False
+        return True
+
     def uid(self, user):
         return pwd.getpwnam(user).pw_uid
 
@@ -120,8 +156,8 @@ def main():
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    log.info("review runner started for %s on %s (dry run: %s)", cfg["REVIEW_OWNER"], ",".join(cfg["REVIEW_REPOS"]),
-             cfg["REVIEW_DRY_RUN"])
+    log.info("review runner started for %s on %s (dry run: %s, stack: %s)", cfg["REVIEW_OWNER"],
+             ",".join(cfg["REVIEW_REPOS"]), cfg["REVIEW_DRY_RUN"], cfg["REVIEW_STACK"])
     while not stop.is_set():
         try:
             runner.tick()

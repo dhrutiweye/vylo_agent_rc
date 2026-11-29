@@ -99,6 +99,20 @@ class FakeHost:
         self.units = 0
         self.gh_good = self.jira_good = True
         self.home = None
+        self.mem, self.disk = 16.0, 100.0
+        self.teardowns, self.teardown_ok, self.teardown_raises = [], True, False
+
+    def mem_available_gb(self):
+        return self.mem
+
+    def disk_free_gb(self):
+        return self.disk
+
+    def teardown(self):
+        self.teardowns.append(1)
+        if self.teardown_raises:
+            raise OSError("docker gone")
+        return self.teardown_ok
 
     def owner_home(self):
         return self.home
@@ -191,6 +205,129 @@ class Base(unittest.TestCase):
     def state(self):
         with open(os.path.join(self.tmp.name, self.cfg["REVIEW_OWNER"], "runner.json")) as f:
             return json.load(f)
+
+
+class TestStack(Base):
+    def setUp(self):
+        super().setUp()
+        self.cfg.update(REVIEW_STACK=True, REVIEW_MIN_MEM_GB=6, REVIEW_MIN_DISK_GB=10)
+        self.host.teardowns.clear()
+        self.runner = self.make_runner()   # reads REVIEW_STACK at construction
+        self.host.teardowns.clear()
+
+    def test_waits_while_memory_below_gate_then_starts(self):
+        self.want(1)
+        self.host.mem = 3.0
+        self.runner.tick(); self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.assertEqual(self.entries(), [(1, SHA, "queued")])
+        self.assertEqual(self.host.notes, [])
+        self.assertEqual(self.host.person_notes, [])
+        self.host.mem = 7.0
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+        self.assertEqual(self.entries()[0][2], "running")
+
+    def test_waits_while_disk_below_gate_then_starts(self):
+        self.want(1)
+        self.host.disk = 4.0
+        self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.assertEqual(self.entries(), [(1, SHA, "queued")])
+        self.host.disk = 10.0
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+
+    def test_wait_is_logged_once_not_every_tick(self):
+        self.want(1)
+        self.host.mem = 2.0
+        logging.disable(logging.NOTSET)
+        try:
+            with self.assertLogs("claude-review-runner", level="INFO") as cm:
+                for _ in range(4):
+                    self.runner.tick()
+        finally:
+            logging.disable(logging.CRITICAL)
+        waits = [m for m in cm.output if "waiting for memory/disk" in m]
+        self.assertEqual(len(waits), 1)
+        self.assertIn("2.0 GB < 6 GB", waits[0])
+
+    def test_stack_off_skips_gate(self):
+        self.cfg["REVIEW_STACK"] = False
+        self.runner = self.make_runner()
+        self.want(1)
+        self.host.mem, self.host.disk = 0.1, 0.1
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+        self.finish(); self.runner.tick()
+        self.assertEqual(self.host.teardowns, [])
+
+    def test_teardown_runs_after_ok_failed_and_timeout(self):
+        for i, (rc, out) in enumerate(((0, OK_JSON), (1, "garbage"), (124, ""))):
+            host = self.host
+            host.teardowns.clear()
+            host.stdout = out
+            pr = i + 1
+            self.t[0] += 2000   # past the poll interval, so GitHub is asked again
+            self.want(pr)
+            self.runner.tick()
+            self.finish(rc)
+            self.runner.tick()
+            self.assertEqual(len(host.teardowns), 1, "teardown after rc=%s" % rc)
+
+    def test_teardown_runs_after_a_pause(self):
+        self.want(1)
+        self.host.stdout = SIGNIN_JSON
+        self.runner.tick(); self.finish(1); self.runner.tick()
+        self.assertEqual(len(self.host.teardowns), 1)
+
+    def test_teardown_runs_on_the_exception_path(self):
+        self.want(1)
+        self.runner.tick()
+        self.finish()
+        with mock.patch.object(rr.review_result, "load", side_effect=RuntimeError("boom")):
+            self.runner.tick()
+        self.assertEqual(len(self.host.teardowns), 1)
+        self.assertEqual(len(self.host.launched), 2)  # internal error: retried at once, as before
+
+    def test_failed_teardown_changes_no_outcome(self):
+        self.want(1)
+        self.host.teardown_ok = False
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.entries()[0][2], "done")
+        self.host.teardown_raises = True
+        self.t[0] += 2000
+        self.want(2)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(sorted(s for _, _, s in self.entries()), ["done", "done"])
+
+    def test_teardown_runs_before_inputs_are_removed(self):
+        self.want(1)
+        self.runner.tick()
+        run_dir = self.state()["current"]["run_dir"]
+        seen = []
+        self.host.teardown = lambda: seen.append(os.path.isdir(os.path.join(run_dir, "in"))) or True
+        self.finish(); self.runner.tick()
+        self.assertEqual(seen, [True])
+        self.assertFalse(os.path.isdir(os.path.join(run_dir, "in")))
+
+    def test_startup_teardown_only_when_no_unit_is_running(self):
+        h1 = FakeHost(); h1.units = 0
+        self.make_runner(h1)
+        self.assertEqual(len(h1.teardowns), 1)
+        h2 = FakeHost(); h2.units = 1
+        self.make_runner(h2)
+        self.assertEqual(h2.teardowns, [])
+
+    def test_startup_teardown_skipped_when_stack_off(self):
+        self.cfg["REVIEW_STACK"] = False
+        h = FakeHost()
+        self.make_runner(h)
+        self.assertEqual(h.teardowns, [])
+
+    def test_startup_teardown_failure_does_not_stop_the_runner(self):
+        h = FakeHost(); h.teardown_raises = True
+        self.make_runner(h)
 
 
 class TestRuns(Base):

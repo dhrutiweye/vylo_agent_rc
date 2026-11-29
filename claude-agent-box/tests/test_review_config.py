@@ -42,6 +42,18 @@ class TestLoad(unittest.TestCase):
         self.assertEqual(cfg["REVIEW_MEMORY_MAX"], "3G")
         self.assertIs(cfg["REVIEW_DRY_RUN"], False)
 
+    def test_stack_settings_default_off_with_int_gates(self):
+        cfg = rc.load(os.path.join(self.tmp.name, "nope.env"))
+        self.assertIs(cfg["REVIEW_STACK"], False)
+        self.assertEqual((cfg["REVIEW_MIN_MEM_GB"], cfg["REVIEW_MIN_DISK_GB"]), (6, 10))
+        cfg = self.write("REVIEW_STACK=1\nREVIEW_MIN_MEM_GB=8\nREVIEW_MIN_DISK_GB=20\n")
+        self.assertIs(cfg["REVIEW_STACK"], True)
+        self.assertEqual((cfg["REVIEW_MIN_MEM_GB"], cfg["REVIEW_MIN_DISK_GB"]), (8, 20))
+        for v in ("true", "YES"):
+            self.assertIs(self.write("REVIEW_STACK=%s\n" % v)["REVIEW_STACK"], True)
+        self.assertIs(self.write("REVIEW_STACK=0\n")["REVIEW_STACK"], False)
+        self.assertEqual(self.write("REVIEW_MIN_MEM_GB=lots\n")["REVIEW_MIN_MEM_GB"], 6)
+
     def test_dry_run_truthy_values(self):
         for v in ("1", "true", "YES"):
             self.assertIs(self.write("REVIEW_DRY_RUN=%s\n" % v)["REVIEW_DRY_RUN"], True)
