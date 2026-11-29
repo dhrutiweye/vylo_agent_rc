@@ -274,6 +274,8 @@ class Runner:
 
     # ------------------------------------------------------------------ 2. poll
     def _poll(self):
+        if self.cfg["REVIEW_POLL_SECONDS"] <= 0:          # 0 = GitHub poll off: only requests sent through Chat
+            return
         last = self.state.get("last_poll")
         if last is not None and self.now() - last < self.cfg["REVIEW_POLL_SECONDS"]:
             return

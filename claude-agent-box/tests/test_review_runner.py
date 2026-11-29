@@ -793,6 +793,15 @@ class TestPoll(Base):
         self.runner.tick()
         self.assertEqual(len(self.entries()), 2)
 
+    def test_poll_seconds_zero_turns_the_github_poll_off(self):
+        self.cfg["REVIEW_POLL_SECONDS"] = 0
+        self.runner = self.make_runner() if hasattr(self, "make_runner") else self.runner
+        self.want(1)
+        self.runner.tick()
+        self.t[0] += 10 ** 7
+        self.runner.tick()
+        self.assertEqual(self.entries(), [])
+
     def test_new_head_of_a_reviewed_pr_is_queued_as_rereview(self):
         self.want(1)
         self.runner.tick(); self.finish(); self.runner.tick()

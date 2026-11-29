@@ -2640,6 +2640,27 @@ class TestReview(AskBase):
         self.assertEqual(self.host.launches(), [])
         self.assertEqual(self.state().tasks("ravi"), [])
 
+    def test_owner_review_link_goes_to_runner_inbox(self):
+        self.say("review https://github.com/WeyeTech/voiceLog/pull/781/files", who="ravi")
+        self.assertEqual(self.host.review_msgs(),
+                         [{"kind": "review", "repo": "WeyeTech/voiceLog", "pr": 781, "from": "ravi"}])
+        self.assertEqual(self.chat.sent[-1], (DM2, "Got it, sending WeyeTech/voiceLog#781 to the review runner\u2026"))
+        self.assertEqual(self.host.launches(), [])
+
+    def test_owner_review_short_form_goes_to_runner_inbox(self):
+        self.say("Review WeyeTech/voiceLog#12", who="ravi")
+        self.assertEqual(self.host.review_msgs(),
+                         [{"kind": "review", "repo": "WeyeTech/voiceLog", "pr": 12, "from": "ravi"}])
+
+    def test_owner_review_of_uncovered_repo_is_refused(self):
+        self.say("review https://github.com/WeyeTech/other/pull/3", who="ravi")
+        self.assertEqual(self.host.review_msgs(), [])
+        self.assertIn("reviews only", self.chat.sent[-1][1])
+
+    def test_colleague_typing_review_link_routes_normally(self):
+        self.say("review https://github.com/WeyeTech/voiceLog/pull/781", who="asha")
+        self.assertEqual(self.host.review_msgs(), [])
+
     def test_owner_approve_inside_a_task_thread_still_goes_to_runner_inbox(self):
         ref, thread = self.chat_task("ravi")
         self.say("Approve WeyeTech/voiceLog#749", who="ravi", thread=thread)
@@ -2720,7 +2741,7 @@ class TestReview(AskBase):
 
     def test_review_request_by_the_owner_is_refused(self):
         self.review(user="ravi", to="ravi")
-        self.assertEqual(self.chat.sent[-1], (DM2, "That's your own agent; just ask it in chat."))
+        self.assertEqual(self.chat.sent[-1], (DM2, 'That\'s your own review runner: send the bot "review <PR link>" instead.'))
         self.assertEqual(self.state().asks(), [])
 
     def test_review_request_for_uncovered_repo_is_refused(self):

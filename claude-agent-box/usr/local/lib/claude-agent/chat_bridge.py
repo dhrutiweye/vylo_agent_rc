@@ -142,6 +142,9 @@ REVIEW_OK = 'Your agent wants to ask %s\'s agent to review %s#%d. Reply "yes" to
 REVIEW_COMMAND_RE = re.compile(r"^(?:approve|yes)\s+(?:[\w.-]+/[\w.-]+#)?(\d+)$", re.IGNORECASE | re.ASCII)
 REVIEW_NOT_SET_UP = "Dhrutiman's review agent is not set up."
 REVIEW_UNREACHABLE = "Could not reach the review runner; try again."
+# The review owner's own "review <PR link>" (or "review owner/repo#N") in their DM queues that PR for their runner.
+REVIEW_REQUEST_RE = re.compile(r"^review\s+(?:https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)(?:[/?#]\S*)?"
+                               r"|([\w.-]+/[\w.-]+)#(\d+))$", re.IGNORECASE | re.ASCII)
 ASK_SENT = "Sent to %s."
 ASK_NOT_SENT = "Not sent."
 ASK_EXPIRED = "Your question to %s expired (no yes within %s)."
@@ -1480,8 +1483,19 @@ class Bridge:
         """The review owner's "approve N" / "yes N" (a DM, by the time it gets here) goes to the runner's inbox. Anyone
         else's, and the owner's bare yes, return False and route as usual."""
         cfg = self.review_cfg
+        if not cfg or person["linux_user"] != cfg["REVIEW_OWNER"]:
+            return False
+        r = REVIEW_REQUEST_RE.match(text.strip())
+        if r:
+            repo, pr = (r.group(1) or r.group(3)), int(r.group(2) or r.group(4))
+            if repo not in cfg["REVIEW_REPOS"]:
+                self._reply(space, "Your agent reviews only: %s." % ", ".join(cfg["REVIEW_REPOS"]))
+                return True
+            sent = self.host.write_review_inbox(cfg, {"kind": "review", "repo": repo, "pr": pr, "from": person["name"]})
+            self._reply(space, "Got it, sending %s#%d to the review runner\u2026" % (repo, pr) if sent else REVIEW_UNREACHABLE)
+            return True
         m = REVIEW_COMMAND_RE.match(text.strip())
-        if not cfg or not m or person["linux_user"] != cfg["REVIEW_OWNER"]:
+        if not m:
             return False
         sent = self.host.write_review_inbox(cfg, {"kind": "approve", "text": text.strip()})
         self._reply(space, "Got it, checking #%s\u2026" % m.group(1) if sent else REVIEW_UNREACHABLE)
@@ -1504,7 +1518,7 @@ class Bridge:
         if target is None or target.get("linux_user") != cfg["REVIEW_OWNER"]:
             return tell("%s has no review agent on the box." % short_text(str(name), 40))
         if target["linux_user"] == user:
-            return tell("That's your own agent; just ask it in chat.")
+            return tell("That's your own review runner: send the bot \"review <PR link>\" instead.")
         if repo not in cfg["REVIEW_REPOS"]:
             return tell("%s's agent reviews only: %s." % (cfg["REVIEW_OWNER_NAME"], ", ".join(cfg["REVIEW_REPOS"])))
         if self.state.count_today("ask_sent", user) >= self.cfg.asks_per_day:
