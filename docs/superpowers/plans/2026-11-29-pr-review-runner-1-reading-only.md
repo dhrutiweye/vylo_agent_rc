@@ -79,6 +79,11 @@ the Jira REST API, and Claude Code ≥ 2.1.318.
 
 ---
 
+> **Superseded by R12 (29 Nov):** the token lives at `/var/lib/claude-review/<owner>/review-token` (root, mode 600) and
+> reaches each run through systemd `LoadCredential`, not from the review user's home. The skill is read on the box
+> from `/usr/local/share/claude-agent/review/skill/...`, not from `~dhrutiman-review/.claude/`. The full report is
+> copied to the owner's `~/.cache/pr-reviews/<name>-<pr>-<sha7>/`. Where the lines below say otherwise, this note wins.
+
 ### Task 0: Worktree, and a home for the skill
 
 **Files:**

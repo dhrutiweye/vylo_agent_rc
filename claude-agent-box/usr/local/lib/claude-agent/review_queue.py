@@ -9,10 +9,13 @@ head has been quiet for the debounce.
 """
 import dataclasses
 import json
+import logging
 import os
 import time
 from dataclasses import dataclass
 from typing import Optional
+
+log = logging.getLogger("claude-review-runner")
 
 PRIORITY = {"push": 0, "github": 1, "rereview": 2}
 ACTIVE = ("queued", "running")
@@ -47,7 +50,11 @@ class Queue:
                 raw = json.load(f)["entries"]
             names = {f.name for f in dataclasses.fields(Entry)}
             return [Entry(**{k: v for k, v in d.items() if k in names}) for d in raw]
-        except (OSError, ValueError, KeyError, TypeError):
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            log.warning("queue file %s is unreadable or corrupt (%s); starting from an empty queue",
+                        self.path, type(e).__name__)
             return []
 
     def _save(self, entries):

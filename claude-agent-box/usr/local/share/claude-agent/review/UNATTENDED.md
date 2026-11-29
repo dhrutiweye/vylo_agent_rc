@@ -99,7 +99,7 @@ One JSON object with exactly these top-level keys, and no others:
 - `suggestions`: a list of strings.
 - `contract`: `{"breaking": [<strings>], "additive": [<strings>], "frontend_owner": <string or null>}`.
 - `review_body`: the text posted to the author (see below). Not empty.
-- `report_path`: the absolute path of your `out/report.md`.
+- `report_path`: the absolute path of your `out/report.md`, `$REVIEW_RUN_DIR/out/report.md`.
 
 Example (a PR with one blocker and one decision):
 
@@ -114,7 +114,7 @@ Example (a PR with one blocker and one decision):
   "suggestions": ["The name `rule` in FolderRuleService is easy to confuse with the suggestion rule; consider `autoFileRule`."],
   "contract": {"breaking": [], "additive": ["GET /api/v1/folders/{folderId}/rules"], "frontend_owner": null},
   "review_body": "@priyanshu thanks for this. One thing to fix before it can merge ...",
-  "report_path": "/var/lib/claude-agent/reviews/voicelog-749-a1b2c3d/out/report.md"
+  "report_path": "<REVIEW_STATE_DIR>/<owner>/runs/voiceLog-749-a1b2c3d/out/report.md"
 }
 ```
 
@@ -160,7 +160,7 @@ The head SHA is always known: it is stated in your prompt and in `in/pr.json`. W
   "suggestions": [],
   "contract": {"breaking": [], "additive": [], "frontend_owner": null},
   "review_body": "The automated review could not complete, so nothing here has been checked. A human reviewer will look at this PR.",
-  "report_path": "/var/lib/claude-agent/reviews/voicelog-749-a1b2c3d/out/report.md"
+  "report_path": "<REVIEW_STATE_DIR>/<owner>/runs/voiceLog-749-a1b2c3d/out/report.md"
 }
 ```
 

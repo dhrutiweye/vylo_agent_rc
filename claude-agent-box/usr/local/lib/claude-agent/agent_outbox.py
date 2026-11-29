@@ -40,7 +40,7 @@ TASK_REF_RE = re.compile(r"^t[0-9]{1,15}$")       # a Chat task an ask came from
 REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$", re.ASCII)   # owner/name of a GitHub repo (request-review)
 STATUSES = ("ok", "needs_you", "failed", "answer", "cannot")
 PLAIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-SOURCE_RE = re.compile(r"^(agent|box|job:[a-z0-9][a-z0-9_-]{0,31})$")   # box: claude-agent-monitor, to the admin
+SOURCE_RE = re.compile(r"^(agent|box|review|job:[a-z0-9][a-z0-9_-]{0,31})$")   # box: claude-agent-monitor, to the admin; review: the PR review runner
 NAME_RE = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 MAX_FILE_BYTES = 16384
 MAX_CHARS = 3000
@@ -248,8 +248,8 @@ def _plain_name(name):
     return name
 
 
-def write_user_file(home, uid, gid, rel_dir, name, data):
-    """Write `data` as JSON to home/rel_dir/name for the colleague (root side): every step opened without following
+def write_user_file(home, uid, gid, rel_dir, name, data, raw=False):
+    """Write `data` as JSON (raw=True: the string `data` as it is) to home/rel_dir/name for the colleague (root side): every step opened without following
     symlinks, created directories mode 700, file via temp + rename (replaces whatever is there, never follows it),
     mode 600, owned by uid:gid. Raises OSError on anything unsafe."""
     _plain_name(name)
@@ -261,7 +261,7 @@ def write_user_file(home, uid, gid, rel_dir, name, data):
             with os.fdopen(fd, "w") as f:
                 if os.geteuid() == 0:
                     os.fchown(f.fileno(), uid, gid)
-                json.dump(data, f)
+                f.write(data) if raw else json.dump(data, f)
             os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
         except BaseException:
             try:
@@ -365,7 +365,9 @@ def take(home, uid, limit=20):
 
 
 def label(source):
-    """What a delivered message starts with: [agent], [box] or [job <name>]."""
+    """What a delivered message starts with: [agent], [box], [review] or [job <name>]."""
     if source == "box":
         return "[box]"
+    if source == "review":
+        return "[review]"
     return "[job %s]" % source[4:] if source.startswith("job:") else "[agent]"

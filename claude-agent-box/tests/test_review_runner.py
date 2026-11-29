@@ -5,6 +5,7 @@
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ import review_github  # noqa: E402
 import review_prepare  # noqa: E402
 import review_queue as rq  # noqa: E402
 import review_runner as rr  # noqa: E402
+import agent_outbox  # noqa: E402
 
 NOW = 1_000_000.0
 REPO = "WeyeTech/voiceLog"
@@ -96,6 +98,13 @@ class FakeHost:
         self.stdout = OK_JSON
         self.units = 0
         self.gh_good = self.jira_good = True
+        self.home = None
+
+    def owner_home(self):
+        return self.home
+
+    def owner_ids(self):
+        return os.getuid(), os.getgid()
 
     def run(self, argv, stdin=None):
         return 0, ""
@@ -136,9 +145,13 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.t = [NOW]
         self.host = FakeHost()
+        self.host.home = os.path.join(self.tmp.name, "ownerhome")
+        os.makedirs(self.host.home)
+        self.report = None
         self.cfg = review_config.load(os.path.join(self.tmp.name, "none.env"))
         self.cfg.update(REVIEW_STATE_DIR=self.tmp.name, REVIEW_DRY_RUN=False)
         self.blocked = False
+        self.result = None
         self.body_blocked = False
         p = mock.patch.object(review_prepare, "prepare", self.fake_prepare)
         p.start(); self.addCleanup(p.stop)
@@ -151,7 +164,10 @@ class Base(unittest.TestCase):
         with open(os.path.join(d, "in", "src", "x.java"), "w") as f:
             f.write("code")
         with open(os.path.join(d, "out", "result.json"), "w") as f:
-            json.dump(result_for(entry.sha, self.blocked), f)
+            json.dump(self.result or result_for(entry.sha, self.blocked), f)
+        if self.report is not None:
+            with open(os.path.join(d, "out", "report.md"), "w") as f:
+                f.write(self.report)
         if self.body_blocked:
             os.makedirs(os.path.join(d, "review-body.md"), exist_ok=True)
         return d
@@ -355,6 +371,161 @@ class TestRunFolders(Base):
         self.t[0] += 31 * 86400
         self.make_runner()
         self.assertTrue(os.path.isdir(target))
+
+
+def incomplete_result(sha, detail="The diff was too large.\nSecond line"):
+    r = result_for(sha, blocked=True)
+    r["blockers"] = [{"title": rr.INCOMPLETE_TITLE, "detail": detail}]
+    return r
+
+
+class TestIncompleteReview(Base):
+    def test_fallback_json_in_unattended_md_uses_the_constant(self):
+        path = os.path.join(HERE, "..", "usr", "local", "share", "claude-agent", "review", "UNATTENDED.md")
+        text = open(path).read()
+        blocks = [b for b in re.findall(r"```json\n(.*?)```", text, re.S) if "could not complete" in b]
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(json.loads(blocks[0])["blockers"][0]["title"], rr.INCOMPLETE_TITLE)
+
+    def test_incomplete_result_posts_nothing_is_retried_once_then_reported(self):
+        self.result = incomplete_result(SHA)
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.gh.posted, [])
+        self.assertEqual(self.runner.offers._load(), {})
+        self.assertEqual(self.entries()[0][2], "running")       # attempt 2 started
+        self.finish(); self.runner.tick()
+        self.assertEqual(self.host.gh.posted, [])
+        self.assertEqual(self.entries()[0][2], "failed")
+        self.assertIn("review could not complete: The diff was too large. Second line", self.host.notes[-1])
+        self.assertEqual(self.runner.offers._load(), {})
+
+    def test_dry_run_offers_nothing_either(self):
+        self.cfg["REVIEW_DRY_RUN"] = True
+        self.runner = self.make_runner()
+        self.result = incomplete_result(SHA)
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.finish(); self.runner.tick()
+        self.assertEqual(self.runner.offers._load(), {})
+        self.assertFalse(any("clean at" in n or "request changes" in n for n in self.host.notes))
+        self.assertEqual(self.entries()[0][2], "failed")
+
+
+class TestRequesterToldOnFailure(Base):
+    def test_requester_is_told_when_the_entry_finally_fails(self):
+        self.host.gh.prs[(REPO, 7)] = pr_info()
+        self.host.inbox.append({"kind": "review", "repo": REPO, "pr": 7, "from": "Priyanshu"})
+        self.host.person_notes.clear()
+        self.result = incomplete_result(SHA)
+        self.runner.tick()
+        queued = len(self.host.person_notes)
+        self.finish(); self.runner.tick()               # attempt 1 fails, retried: nobody told yet
+        self.assertEqual(len(self.host.person_notes), queued)
+        self.finish(); self.runner.tick()
+        self.assertEqual(self.host.person_notes[-1],
+                         ("Priyanshu", "Dhrutiman's agent could not finish reviewing #7; Dhrutiman has been told."))
+
+    def test_no_requester_no_person_message(self):
+        self.result = incomplete_result(SHA)
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.person_notes, [])
+
+
+class TestReportAccess(Base):
+    def cache_dir(self):
+        return os.path.join(self.host.home, ".cache", "pr-reviews", "r-1-" + SHA[:7])
+
+    def go(self):
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+
+    def test_report_and_body_are_copied_to_the_owner_after_an_ok_run(self):
+        self.report = "# Report\nall the detail"
+        self.go()
+        d = self.cache_dir()
+        with open(os.path.join(d, "report.md")) as f:
+            self.assertEqual(f.read(), "# Report\nall the detail")
+        with open(os.path.join(d, "review-body.md")) as f:
+            self.assertEqual(f.read(), "looks fine")
+        self.assertEqual(os.stat(os.path.join(d, "report.md")).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.join(d, "report.md")).st_uid, os.getuid())
+
+    def test_copied_in_dry_run_too(self):
+        self.cfg["REVIEW_DRY_RUN"] = True
+        self.runner = self.make_runner()
+        self.report = "r"
+        self.go()
+        self.assertTrue(os.path.exists(os.path.join(self.cache_dir(), "report.md")))
+
+    def test_symlinked_report_is_not_read(self):
+        secret = os.path.join(self.tmp.name, "secret.txt")
+        with open(secret, "w") as f:
+            f.write("TOPSECRET")
+        self.want(1)
+        self.runner.tick()
+        run_dir = self.state()["current"]["run_dir"]
+        os.symlink(secret, os.path.join(run_dir, "out", "report.md"))
+        self.finish(); self.runner.tick()
+        self.assertFalse(os.path.exists(os.path.join(self.cache_dir(), "report.md")))
+        self.assertEqual(self.entries()[0][2], "done")     # the review itself still went out
+        self.assertNotIn("Report:", self.host.notes[-1])
+
+    def test_chat_text_carries_the_path(self):
+        self.report = "x"
+        self.go()
+        self.assertTrue(self.host.notes[-1].endswith(" Report: ~/.cache/pr-reviews/r-1-%s/report.md" % SHA[:7]))
+
+    def test_path_goes_in_a_second_message_when_the_text_is_full(self):
+        self.report = "x"
+        self.result = result_for(SHA)
+        self.result["decisions"] = []
+        with mock.patch.object(rr.review_result, "chat_text", return_value="y" * 2990):
+            self.go()
+        self.assertEqual(self.host.notes[-2], "y" * 2990)
+        self.assertEqual(self.host.notes[-1], "Report: ~/.cache/pr-reviews/r-1-%s/report.md" % SHA[:7])
+
+
+class TestSessionErr(Base):
+    def test_tail_is_the_last_20_lines_of_at_most_1mb(self):
+        p = os.path.join(self.tmp.name, "session.err")
+        with open(p, "w") as f:
+            f.write("".join("line %d\n" % i for i in range(100000)))
+        t = rr.read_err_tail(p)
+        self.assertEqual(t.splitlines()[-1], "line 99999")
+        self.assertEqual(len(t.splitlines()), 20)
+        self.assertEqual(rr.read_err_tail(os.path.join(self.tmp.name, "none")), "")
+
+    def test_failed_run_logs_the_tail_only(self):
+        self.want(1)
+        self.runner.tick()
+        run_dir = self.state()["current"]["run_dir"]
+        with open(os.path.join(run_dir, "session.err"), "w") as f:
+            f.write("boom\n")
+        with open(os.path.join(run_dir, "session.json"), "w") as f:
+            f.write(json.dumps({"is_error": True, "result": "x"}))
+        with mock.patch.object(rr.log, "warning") as w:
+            self.finish(rc=1); self.runner.tick()
+        self.assertTrue(any("boom" in " ".join(map(str, c.args)) for c in w.call_args_list))
+        self.assertFalse(any("boom" in n for n in self.host.notes))
+
+
+class TestLaunchKeepsStderr(unittest.TestCase):
+    def test_stderr_goes_to_session_err_beside_the_output(self):
+        import importlib.machinery
+        import importlib.util
+        path = os.path.join(HERE, "..", "usr", "local", "bin", "claude-review-runner")
+        loader = importlib.machinery.SourceFileLoader("claude_review_runner_bin2", path)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        host = object.__new__(mod.SystemHost)
+        with tempfile.TemporaryDirectory() as d:
+            h = host.launch(["sh", "-c", "echo out; echo oops >&2", "--unit", "u"], os.path.join(d, "session.json"))
+            h.wait()
+            with open(os.path.join(d, "session.err")) as f:
+                self.assertEqual(f.read(), "oops\n")
+            self.assertEqual(os.stat(os.path.join(d, "session.err")).st_mode & 0o777, 0o600)
 
 
 class TestUnitsAndInbox(unittest.TestCase):

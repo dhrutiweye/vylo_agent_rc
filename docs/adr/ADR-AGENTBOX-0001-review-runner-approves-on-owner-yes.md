@@ -55,12 +55,15 @@ head, window and confirm checks.**
 
 ### Verify at rollout
 
-- `systemd-run -p LoadCredential=` works for transient units on the box's systemd version (`systemctl --version`;
-  Task 11). The review token is kept root-only in the runner's state folder and delivered this way. Fallback if it
-  does not: the runner passes the token on the unit's stdin.
+- `systemd-run -p LoadCredential=` works for transient units on the box's systemd version. **Verified 29 Nov on
+  systemd 252.23.** The review token is kept root-only in the runner's state folder and delivered this way.
+- `runuser -u <owner> --` run from a clean root environment sets `HOME` to the owner's home. **Verified 29 Nov on
+  the box (AL2023)**, so the runner's `gh` calls as the owner need no explicit `HOME`.
 - A request-changes review from the reviewer account blocks the merge on `master` (standard GitHub behaviour, not yet
   checked on this repo).
 - `notify-me` delivers while Claude is signed out.
+- The Claude Code flag that keeps the session's credentials out of Bash children (M6, the token the session itself
+  holds is visible to its tool processes): check the flag name against the installed Claude Code version.
 
 ## Alternatives considered
 

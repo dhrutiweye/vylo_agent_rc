@@ -73,7 +73,8 @@ Read "atmo blocker" in the request as "a blocker".
     Every colleague on the box has that exposure today (R1b).
   - `dhrutiman-review` signs in with a **one-year token**. Dhrutiman runs `claude setup-token` once on the box
     (available in Claude Code 2.1.318, which the box has) and pastes the token through an admin script. Runs use
-    it as `CLAUDE_CODE_OAUTH_TOKEN`. That replaces the weekly "hi" for reviews (R9).
+    it as `CLAUDE_CODE_OAUTH_TOKEN`. The token lives at `/var/lib/claude-review/<owner>/review-token` (root, mode
+    600) and reaches each run through systemd `LoadCredential`. That replaces the weekly "hi" for reviews (R9).
 - **C2 No real keys on the box in phase 1.**
   - The harness `.env` holds real STT, LLM-gateway and super-admin values. S3 goes to the real staging bucket
     through AWS credentials, and AudioVerse bills the production gateway. Colleagues in the `docker` group could
@@ -91,7 +92,9 @@ Read "atmo blocker" in the request as "a blocker".
   queue is empty.
 - **C4 What he reads before saying yes.** The Chat message carries the whole decision inline: the verdict,
   blockers, decisions, what was run or not run, and the commit. The posted GitHub review shows the rest. The full
-  report stays on the box, and he can ask his own agent for it ("show the report for 749"). No new external
+  report is copied to his home at `~/.cache/pr-reviews/<name>-<pr>-<sha7>/report.md` (mode 600, with
+  `review-body.md` beside it), and the Chat message ends with that path; he can also ask his own agent for it
+  ("show the report for 749"). No new external
   integration.
 - **C5 Usage limits.** A run that hits his Claude usage limit pauses the queue, the same way an expired sign-in
   does (§8.3). With no daily cap, a busy day can use up the limit his own interactive agent also draws on.
@@ -172,7 +175,8 @@ always his.
 
 ## 6. The review steps
 
-The skill (`~/.claude/skills/voicelog-pr-review/SKILL.md`) stays the source of truth for how to review. The runner
+The skill (read on the box from `/usr/local/share/claude-agent/review/skill/voicelog-pr-review/SKILL.md`; the Mac
+copy at `~/.claude/skills/voicelog-pr-review/SKILL.md`) stays the source of truth for how to review. The runner
 invokes it in an **unattended mode**, which changes three things:
 
 | Skill today | Unattended mode |
@@ -386,7 +390,8 @@ Building the PR's images uses all 4 vCPUs for several minutes. CI's `make verify
 - **R8 Harness drift.** The box's harness copy must track the Mac one. Harness failures are reported as harness,
   never as PR findings.
 - **R9 A second sign-in.** `dhrutiman-review` uses a one-year `claude setup-token` token on Dhrutiman's
-  subscription. He makes it once, and again yearly. The docs do not say whether one person's token may be used by
+  subscription, kept at `/var/lib/claude-review/<owner>/review-token` (root, 600) and delivered through
+  `LoadCredential`. He makes it once, and again yearly. The docs do not say whether one person's token may be used by
   another Linux user. They describe the token only as an environment variable for headless runs.
 - **To verify in the build:**
   - a request-changes review from a Vylo_reviewer member blocks the merge on master (standard GitHub behaviour,

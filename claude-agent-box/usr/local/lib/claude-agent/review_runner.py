@@ -12,7 +12,7 @@ State under <REVIEW_STATE_DIR>/<owner>/: queue.json, offers.json, runner.json
 ({last_poll, pause, current, resume_notice, last_pause_reason}), inbox/ (bridge) and runs/ (run folders).
 
 `host` provides: gh, jira, run(argv, stdin=None), notify(text), notify_person(name, text), read_inbox(),
-launch(argv, out_path) -> handle.poll(), running_review_units(), uid(user), gh_ok(), jira_ok().
+launch(argv, out_path) -> handle.poll(), running_review_units(), uid(user), owner_home(), owner_ids() -> (uid, gid), gh_ok(), jira_ok().
 Stdlib only.
 """
 import json
@@ -24,6 +24,7 @@ import stat
 import subprocess
 import time
 
+import agent_outbox
 import review_approve
 import review_github
 import review_prepare
@@ -42,6 +43,11 @@ MAX_ATTEMPTS = 2
 MAX_INBOX_BYTES = 16384
 RUN_DIR_NAME = re.compile(r"^[A-Za-z0-9_.-]+-\d+-[0-9a-f]{7}$")
 UNIT_PREFIX = "claude-review-"
+INCOMPLETE_TITLE = "Review could not complete"  # the fallback blocker UNATTENDED.md tells the session to write
+MAX_ERR_BYTES = 1 << 20
+ERR_TAIL_LINES = 20
+REPORT_CACHE = os.path.join(".cache", "pr-reviews")
+MAX_CHAT_TOTAL = review_result.MAX_CHAT
 MANY_UNITS = 99  # "assume busy": returned when systemctl cannot be asked
 
 PAUSE_TEXT = {
@@ -81,6 +87,19 @@ def running_review_units(review_user, run=subprocess.run):
     if r.returncode != 0:
         return MANY_UNITS
     return count_review_units(r.stdout, review_user)
+
+
+def read_err_tail(path):
+    """The last 20 lines of the review unit's stderr file, reading at most its last 1 MB. "" if it cannot be read.
+    Only ever logged by the runner, never sent to Chat."""
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            f.seek(max(0, size - MAX_ERR_BYTES))
+            data = f.read(MAX_ERR_BYTES)
+    except OSError:
+        return ""
+    return "\n".join(data.decode("utf-8", "replace").splitlines()[-ERR_TAIL_LINES:])
 
 
 def read_inbox_dir(inbox_dir):
@@ -309,11 +328,17 @@ class Runner:
             self.queue.mark(entry.repo, entry.pr, entry.sha, "queued")
             return self._pause(kind)
         if kind in ("failed", "timeout"):
+            err = read_err_tail(os.path.join(cur["run_dir"], "session.err"))
+            if err:
+                log.warning("review of #%d: %s; the unit's stderr ended with:\n%s", entry.pr, kind, err)
             return self._fail(entry, "timeout" if kind == "timeout" else "the run reported an error")
         try:
             result = review_result.load(cur["run_dir"], self.host.uid(self.cfg["REVIEW_USER"]), entry.sha)
         except review_result.BadResult as e:
             return self._fail(entry, "bad result.json (%s)" % e)
+        if result["verdict"] == "blocked" and result["blockers"][0]["title"] == INCOMPLETE_TITLE:
+            # the session's own "I could not finish" fallback: never a review, so nothing is posted or offered
+            return self._fail(entry, "review could not complete: %s" % " ".join(result["blockers"][0]["detail"].split())[:200])
         try:
             self._publish(entry, cur, result)
         except review_github.GitHubError:
@@ -336,18 +361,54 @@ class Runner:
             f.write(body)
         if not self.dry_run and not self.host.gh.has_review_at(repo, n, sha):
             self.host.gh.post_review(repo, n, sha, event, body)
+        report_path = self._copy_report(cur, body)
         self.offers.offer(repo, n, sha, [b["title"] for b in result["blockers"]])
         self.queue.mark(repo, n, sha, "done")
         if self.state.pop("resume_notice", None):
             self.host.notify("Reviews resumed.")
             self.state.pop("last_pause_reason", None)
-        self.host.notify(review_result.chat_text(entry, pr, result, self.dry_run))
+        text = review_result.chat_text(entry, pr, result, self.dry_run)
+        if report_path:
+            suffix = " Report: ~/%s" % report_path
+            if len(text) + len(suffix) <= MAX_CHAT_TOTAL:
+                text += suffix
+            else:
+                self.host.notify(text)
+                text = suffix.lstrip()
+        self.host.notify(text)
         if entry.requested_by:
             if self.dry_run:
                 text = "(dry run) Dhrutiman's agent finished reviewing #%d; nothing was posted." % n
             else:
                 text = "Dhrutiman's agent reviewed #%d: https://github.com/%s/pull/%d" % (n, repo, n)
             self.host.notify_person(entry.requested_by, text)
+
+    def _copy_report(self, cur, body):
+        """Put the report and the review text in the owner's home so they can read them (run folders are root's).
+        Returns the report's path relative to the owner's home, or None. Never fails the run."""
+        run_dir = cur["run_dir"]
+        rel_dir = os.path.join(REPORT_CACHE, os.path.basename(run_dir))
+        try:
+            home, (uid, gid) = self.host.owner_home(), self.host.owner_ids()
+            report = None
+            try:
+                dfd = agent_outbox.open_user_dir(os.path.join(run_dir, "out"), "",
+                                                 self.host.uid(self.cfg["REVIEW_USER"]))
+                try:
+                    report = agent_outbox.read_user_file(dfd, "report.md", self.host.uid(self.cfg["REVIEW_USER"]),
+                                                         max_bytes=review_result.MAX_RESULT_BYTES)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
+            agent_outbox.write_user_file(home, uid, gid, rel_dir, "review-body.md", body, raw=True)
+            if report is None:
+                return None
+            agent_outbox.write_user_file(home, uid, gid, rel_dir, "report.md", report, raw=True)
+            return os.path.join(rel_dir, "report.md")
+        except OSError as e:
+            log.warning("could not copy the report for %s: %s", os.path.basename(run_dir), e)
+            return None
 
     def _fail(self, entry, reason):
         live = next((e for e in self.queue.entries()
@@ -360,6 +421,9 @@ class Runner:
             return
         self.queue.mark(entry.repo, entry.pr, entry.sha, "failed")
         self.host.notify("Review of #%d failed: %s" % (entry.pr, reason))
+        if live.requested_by:
+            self.host.notify_person(live.requested_by, "Dhrutiman's agent could not finish reviewing #%d; "
+                                                       "Dhrutiman has been told." % entry.pr)
 
     # ------------------------------------------------------------------ 4. pause
     def _pause(self, reason):

@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "local", "lib", "claude-agent"))
 import review_queue as rq  # noqa: E402
@@ -44,6 +45,18 @@ class TestQueue(unittest.TestCase):
         self.path = os.path.join(self.tmp.name, "queue.json")
         self.t = NOW
         self.q = rq.Queue(self.path, now=lambda: self.t)
+
+    def test_corrupt_state_file_logs_one_warning_and_reads_as_empty(self):
+        with open(self.path, "w") as f:
+            f.write("{not json")
+        with mock.patch.object(rq.log, "warning") as w:
+            self.assertEqual(self.q.entries(), [])
+        self.assertEqual(w.call_count, 1)
+
+    def test_missing_state_file_is_quiet(self):
+        with mock.patch.object(rq.log, "warning") as w:
+            self.assertEqual(self.q.entries(), [])
+        w.assert_not_called()
 
     def status_of(self, pr, sha):
         return [e.status for e in self.q.entries() if e.pr == pr and e.sha == sha]

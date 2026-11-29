@@ -21,6 +21,7 @@ import review_prepare  # noqa: E402
 import review_runner  # noqa: E402
 
 log = logging.getLogger("claude-review-runner")
+NOTIFY_SOURCE = "review"  # agent_outbox.SOURCE_RE must accept it
 PEOPLE = os.environ.get("PEOPLE_FILE", "/etc/claude-agent/people.json")
 
 
@@ -71,7 +72,7 @@ class SystemHost:
     def _notify_user(self, user, text):
         home = pwd.getpwnam(user).pw_dir
         r = subprocess.run(["runuser", "-u", user, "--", "env", "HOME=" + home, "/usr/local/bin/notify-me",
-                            "--source", "review"], input=text, capture_output=True, text=True, timeout=30, cwd="/")
+                            "--source", NOTIFY_SOURCE], input=text, capture_output=True, text=True, timeout=30, cwd="/")
         if r.returncode != 0:
             log.warning("could not queue a message for %s: %s", user, r.stderr.strip()[:200])
 
@@ -89,17 +90,27 @@ class SystemHost:
         return review_runner.read_inbox_dir(self.inbox_dir)
 
     def launch(self, argv, out_path):
-        # a file, not a pipe: Claude's JSON can be bigger than the pipe buffer and the unit would block
+        # a file, not a pipe: Claude's JSON can be bigger than the pipe buffer and the unit would block.
+        # stderr goes to session.err beside it (root-owned run folder); the runner only logs its tail on a failure.
         fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as out:
+        efd = os.open(os.path.join(os.path.dirname(out_path), "session.err"),
+                      os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as out, os.fdopen(efd, "w") as err:
             log.info("starting review run: %s", " ".join(argv[argv.index("--unit") + 1:argv.index("--unit") + 2]))
-            return subprocess.Popen(argv, stdout=out, stderr=subprocess.DEVNULL, cwd="/")
+            return subprocess.Popen(argv, stdout=out, stderr=err, cwd="/")
 
     def running_review_units(self):
         return review_runner.running_review_units(self.cfg["REVIEW_USER"])
 
     def uid(self, user):
         return pwd.getpwnam(user).pw_uid
+
+    def owner_home(self):
+        return pwd.getpwnam(self.owner).pw_dir
+
+    def owner_ids(self):
+        p = pwd.getpwnam(self.owner)
+        return p.pw_uid, p.pw_gid
 
 
 def main():
