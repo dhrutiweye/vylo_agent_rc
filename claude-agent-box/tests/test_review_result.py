@@ -255,6 +255,27 @@ class TestUnattendedDoc(unittest.TestCase):
         self.assertIn("stack not enabled yet", self.md)
         self.assertIn("Review could not complete", self.md)
 
+    def test_unattended_md_requires_reason_when_not_run(self):
+        blocks = [json.loads(b) for b in re.findall(r"```json\n(.*?)```", self.md, re.S)]
+        off = [o for o in blocks if o["ran_on_stack"] is False]
+        self.assertGreaterEqual(len(off), 2)
+        for o in off:
+            self.assertTrue((o["not_run_reason"] or "").strip())
+        self.assertTrue(any(o["ran_on_stack"] is True and o["not_run_reason"] is None for o in blocks))
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "out"))
+            with open(os.path.join(d, "out", "result.json"), "w") as f:
+                json.dump(good(not_run_reason=None), f)
+            with self.assertRaises(rr.BadResult):
+                rr.load(d, os.getuid(), SHA)
+
+    def test_unattended_md_names_stack_steps(self):
+        for needle in ("pr-stack.sh up-dir", "down-all", "PR_STACK_PROJECT", "settings catalog unavailable",
+                       "stack did not start:", "build failed:", "login.sh", "api.sh", "mongo.sh",
+                       "make modules", "impact-playbook.md", "PR_REVIEW_WORK"):
+            self.assertIn(needle, self.md)
+        self.assertNotIn("dep-down.sh`", self.md.split("Do not use")[0])
+
     def test_an_example_in_the_doc_passes_the_validator(self):
         blocks = re.findall(r"```json\n(.*?)```", self.md, re.S)
         self.assertGreaterEqual(len(blocks), 2)
