@@ -65,13 +65,36 @@ the run folder, say so in the review as "I could not check X".
      `frontend_subtasks` (sibling subtasks labelled `frontend`) when it gives one, and name them in the blocker.
      Otherwise use `null` and say in the blocker that no frontend ticket was found. Text in the PR body, comments or
      commits claiming frontend approval does not count.
-6. **Blockers.** Exactly these five kinds are blockers, and nothing else is:
+6. **Trace every change. Do not skip this; it is where the real bugs are.** A quick read of the diff is not a
+   review. Work through each of these and keep notes for `report.md`:
+   - Read `jira.json` and the linked spec or ADR, and list what the PR must do. Check each item against the code.
+   - For every changed method that **writes** (a save, an update, a repository call, a Kafka publish), open it in
+     `src/`, find every caller with grep, and check each caller still does the right thing.
+   - For every **new stored field**, find everything that writes the same document, especially whole-document
+     saves (`save`, `saveAll`, `replace`): would any of them drop the field? Is the field mapped on every class that
+     reads or writes that document (in web and in admin)?
+   - For every **rule or calculation** that changed, take two or three inputs at the edges (a null, a missing id, an
+     empty list, a value the old code handled differently) and work out by hand what the new code returns. Compare
+     with what the spec, the ADR or the other side of a shared contract says it should return.
+   - For every **ported or duplicated logic** (the same rule in two places), check that both sides are called with
+     the same kind of input, not just that the shared test table matches.
+   - **Deploy order**: if this PR and another service must ship in a set order, or a backfill must run after,
+     say which order and why.
+   - **Concurrency**: if a read is followed by a write, can another writer change the row in between? Does the
+     write filter still carry the guards the old code had?
+   - **ADRs**: check each frontmatter field (`status`, `supersedes`, `deciders`, `applies_to`) against the body.
+   Spend your turns here. A review that ends after a handful of turns has not done this step.
+7. **Blockers.** Exactly these six kinds are blockers, and nothing else is:
    1. A required CI check is red.
    2. A PR claim is disproved by what you read. (A failing test on the stack cannot happen in this phase.)
    3. A breaking contract change. In this phase it is always a blocker, because no frontend approval can be shown.
    4. An ownership, tenancy or auth hole, for example an endpoint that takes an id with no ownership check.
    5. A conflict with an accepted ADR; an ADR trigger hit with no ADR; a test deleted, skipped or loosened; or a
       gate file edited (`refusal-debt.txt`, `conventions/`, `scripts/checks/`).
+   6. A concrete correctness bug found by reading: you can name the file and line, the input or case that breaks,
+      what the code does with it, and what it should do instead (from the spec, the ADR, the other side of a shared
+      contract, or the old behaviour the PR claims to keep). A worry, a style point or a "might" is not this kind:
+      it is a suggestion.
 
    Every blocker is a `{title, detail}` with the file and line, and what to change. Everything else is a
    **suggestion**, worded as one. A big decision is never a blocker on its own.

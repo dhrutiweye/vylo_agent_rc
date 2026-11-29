@@ -24,7 +24,8 @@ def launch_argv(run_dir, entry, limits):
     unit = "%s%s.%d.%d" % (UNIT_PREFIX, user, entry.pr, int(time.time()))
     env = ["HOME=" + home, "USER=" + user, "TERM=dumb", "PATH=%s/.local/bin:/usr/local/bin:/usr/bin:/bin" % home,
            "CLAUDE_AGENT_REVIEW=%s#%d@%s" % (entry.repo, entry.pr, entry.sha), "REVIEW_RUN_DIR=" + run_dir,
-           "REVIEW_MAX_TURNS=%d" % int(limits["REVIEW_MAX_TURNS"]), "REVIEW_TIMEOUT_SECONDS=%d" % timeout]
+           "REVIEW_MAX_TURNS=%d" % int(limits["REVIEW_MAX_TURNS"]), "REVIEW_TIMEOUT_SECONDS=%d" % timeout,
+           "REVIEW_MODEL=" + str(limits.get("REVIEW_MODEL", "opus")), "REVIEW_EFFORT=" + str(limits.get("REVIEW_EFFORT", "high"))]
     cmd = ["systemd-run", "--wait", "--collect", "--quiet", "--pipe", "--unit", unit, "--uid", user, "--gid", user,
            "--slice", "claudeagents.slice", "--working-directory", run_dir + "/in/src",
            "-p", "MemoryMax=" + str(limits["REVIEW_MEMORY_MAX"]), "-p", "RuntimeMaxSec=%d" % (timeout + 60),

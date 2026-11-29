@@ -53,6 +53,7 @@ Anti-goals (failure even if it "works")
 | D8 | Stack or probe fails for harness reasons | Post a **reading-only review**, marked "not run on the stack: <reason>". It may still be clean. The approve-ask says it was not run | Post nothing and retry |
 | D9 | What triggers a review | **Two ways in.** (1) **Push, priority 1:** a colleague asks Dhrutiman's agent to review a PR, from their agent or from Google Chat, through the box. (2) **Pull, every 30 minutes:** open PRs that name `dhrutiweye` as a requested reviewer. Team-only requests (`@WeyeTech/Vylo_reviewer`) do not count | Team requests count; pull only |
 | D10 | His override of the frontend-approval blocker | Allowed, like any blocker (D7). The confirmation names the breaking change, and he takes on telling the frontend owner | Runner refuses until frontend approves |
+| D11 | A bug found by reading (29 Nov, after the #779 comparison) | **A concrete correctness bug blocks**: file and line, the breaking case, what it does and what it should do. Reviews run on Opus, high effort, with a trace-every-change step | Only the five kinds; a bug found by reading stays a suggestion |
 
 Read "atmo blocker" in the request as "a blocker".
 
@@ -228,6 +229,8 @@ Kafka, Mongo schemas), `@Document`/`@Entity` fields and indexes, and flag defaul
 4. An ownership, tenancy or auth hole, for example an endpoint that takes an id with no ownership check.
 5. A conflict with an accepted ADR; an ADR trigger hit with no ADR; a test deleted, skipped or loosened; or a gate
    file edited.
+6. A concrete correctness bug found by reading: the file and line, the case that breaks, what the code does and what
+   it should do (D11).
 
 Everything else is a suggestion, worded as one. A big decision is never a blocker on its own: it is a question
 to the author and a ruling for Dhrutiman (D2).

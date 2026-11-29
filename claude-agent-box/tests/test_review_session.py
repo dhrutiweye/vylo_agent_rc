@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "usr", "local", "lib", "claude-agent
 import review_session as rs  # noqa: E402
 
 SHA = "abcdef1234567890abcdef1234567890abcdef12"
-LIMITS = {"REVIEW_USER": "dhrutiman-review", "REVIEW_OWNER": "dhrutiman", "REVIEW_STATE_DIR": "/var/lib/claude-review", "REVIEW_MEMORY_MAX": "2G", "REVIEW_RUN_TIMEOUT_SECONDS": 900, "REVIEW_MAX_TURNS": 40}
+LIMITS = {"REVIEW_USER": "dhrutiman-review", "REVIEW_OWNER": "dhrutiman", "REVIEW_STATE_DIR": "/var/lib/claude-review", "REVIEW_MEMORY_MAX": "2G", "REVIEW_RUN_TIMEOUT_SECONDS": 900, "REVIEW_MAX_TURNS": 40, "REVIEW_MODEL": "opus", "REVIEW_EFFORT": "high"}
 
 
 class Entry:
@@ -87,7 +87,7 @@ class TestLaunchArgv(unittest.TestCase):
             "HOME=/home/dhrutiman-review", "USER=dhrutiman-review", "TERM=dumb",
             "PATH=/home/dhrutiman-review/.local/bin:/usr/local/bin:/usr/bin:/bin",
             "CLAUDE_AGENT_REVIEW=WeyeTech/voiceLog#749@" + SHA, "REVIEW_RUN_DIR=/srv/runs/x-749-abcdef1",
-            "REVIEW_MAX_TURNS=40", "REVIEW_TIMEOUT_SECONDS=900"])
+            "REVIEW_MAX_TURNS=40", "REVIEW_TIMEOUT_SECONDS=900", "REVIEW_MODEL=opus", "REVIEW_EFFORT=high"])
         self.assertEqual(argv[-1], "/usr/local/bin/review-exec")
         self.assertFalse([a for a in argv if "review-token" in a and not a.startswith("LoadCredential=review-token:")])
 
@@ -108,7 +108,7 @@ class TestReviewExec(unittest.TestCase):
         self.unattended = os.path.join(self.tmp.name, "UNATTENDED.md")
         with open(self.unattended, "w") as f:
             f.write("BE CAREFUL")
-        self.env = {"HOME": self.home, "REVIEW_RUN_DIR": self.run_dir, "REVIEW_MAX_TURNS": "40", "REVIEW_TIMEOUT_SECONDS": "900",
+        self.env = {"HOME": self.home, "REVIEW_RUN_DIR": self.run_dir, "REVIEW_MAX_TURNS": "40", "REVIEW_TIMEOUT_SECONDS": "900", "REVIEW_MODEL": "opus", "REVIEW_EFFORT": "high",
                     "CLAUDE_AGENT_REVIEW": "WeyeTech/voiceLog#749@" + SHA, "PATH": "/usr/bin"}
         self.creds = os.path.join(self.tmp.name, "creds"); os.makedirs(self.creds)
         self.env["CREDENTIALS_DIRECTORY"] = self.creds
@@ -141,6 +141,8 @@ class TestReviewExec(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--max-turns") + 1], "40")
         self.assertEqual(cmd[cmd.index("--output-format") + 1], "json")
         self.assertEqual(cmd[cmd.index("--append-system-prompt") + 1], "BE CAREFUL")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "opus")
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
 
     def test_missing_token_is_signin_shaped(self):
         with mock.patch.object(self.mod.subprocess, "run") as run:

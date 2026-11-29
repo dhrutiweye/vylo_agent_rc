@@ -38,6 +38,9 @@ def main():
               % (repo_pr, sha, run_dir, run_dir))
     cmd = ["claude", "-p", prompt, "--output-format", "json", "--max-turns", os.environ["REVIEW_MAX_TURNS"],
            "--append-system-prompt", rules]
+    for flag, var in (("--model", "REVIEW_MODEL"), ("--effort", "REVIEW_EFFORT")):
+        if os.environ.get(var):
+            cmd += [flag, os.environ[var]]
     env = dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=token)
     try:
         r = subprocess.run(cmd, cwd=os.path.join(run_dir, "in", "src"), env=env, capture_output=True, text=True,

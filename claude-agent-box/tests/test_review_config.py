@@ -31,6 +31,10 @@ class TestLoad(unittest.TestCase):
         self.assertEqual(cfg["REVIEW_REPOS"], ["WeyeTech/voiceLog"])
         self.assertEqual(cfg["REVIEW_USER"], "dhrutiman-review")
 
+    def test_reviews_default_to_opus_high_effort(self):
+        cfg = rc.load(os.path.join(self.tmp.name, "none.env")) if hasattr(self, "tmp") else rc.load("/nonexistent/x.env")
+        self.assertEqual((cfg["REVIEW_MODEL"], cfg["REVIEW_EFFORT"]), ("opus", "high"))
+
     def test_types(self):
         cfg = self.write("# c\n\nREVIEW_POLL_SECONDS=60\nREVIEW_MAX_TURNS=5\nREVIEW_MEMORY_MAX=3G\nREVIEW_DRY_RUN=no\n")
         self.assertEqual(cfg["REVIEW_POLL_SECONDS"], 60)
