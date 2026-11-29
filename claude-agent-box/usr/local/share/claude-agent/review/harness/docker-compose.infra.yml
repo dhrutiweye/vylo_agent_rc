@@ -1,0 +1,82 @@
+# Capped, isolated infra for the PR review stack. Project prreview, network prreview-net, no host ports.
+# The limits live here and in compose/voicelog.dev.yml (no separate caps file).
+name: prreview
+
+networks:
+  vylo-dev:
+    name: prreview-net
+
+volumes:
+  pg_data:
+  mongo_data:
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    mem_limit: 256m
+    cpus: 0.5
+    environment:
+      POSTGRES_USER: ${PG_USER:-vylo}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-vylo}
+      POSTGRES_DB: postgres
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./seed/postgres:/docker-entrypoint-initdb.d:ro
+    networks: [vylo-dev]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-vylo}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mongo:
+    image: mongo:7
+    mem_limit: 1g
+    cpus: 0.5
+    volumes:
+      - mongo_data:/data/db
+    networks: [vylo-dev]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    mem_limit: 256m
+    cpus: 0.25
+    networks: [vylo-dev]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  kafka:
+    # cp-kafka:7.6.0 StorageTool crashes on arm64 (NoClassDefFoundError: scala/Function0).
+    # apache/kafka has clean arm64 KRaft + auto-formats storage. CLIs live under /opt/kafka/bin/*.sh.
+    image: apache/kafka:3.8.1
+    mem_limit: 1g
+    cpus: 0.5
+    networks: [vylo-dev]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,HOST://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+      interval: 15s
+      timeout: 15s
+      retries: 8
+      start_period: 20s
+

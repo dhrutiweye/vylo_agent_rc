@@ -58,6 +58,21 @@ put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/dep
 put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/login.sh
 put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/mongo.sh
 put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/pr-stack.sh
+# the review stack's vendored harness: compose files, config, seeds and a key-free env.stub (read-only on the box)
+put 644 usr/local/share/claude-agent/review/harness/compose/voicelog.dev.yml
+put 644 usr/local/share/claude-agent/review/harness/config/admin-application-dev.properties
+put 644 usr/local/share/claude-agent/review/harness/config/heimdall-application-dev.properties
+put 644 usr/local/share/claude-agent/review/harness/config/web-application-dev.properties
+put 644 usr/local/share/claude-agent/review/harness/docker-compose.infra.yml
+put 644 usr/local/share/claude-agent/review/harness/env.stub
+put 755 usr/local/share/claude-agent/review/harness/seed/e2e-provision.sh
+put 755 usr/local/share/claude-agent/review/harness/seed/kafka/create-topics.sh
+put 644 usr/local/share/claude-agent/review/harness/seed/mongo/seed-mongo.js
+put 644 usr/local/share/claude-agent/review/harness/seed/postgres/00-create-databases.sql
+put 644 usr/local/share/claude-agent/review/harness/seed/postgres/10-vylo-master-schema.sql
+put 644 usr/local/share/claude-agent/review/harness/seed/postgres/15-setup-local-db.sql
+put 644 usr/local/share/claude-agent/review/harness/seed/postgres/18-te000-tenant-wiring.sql
+put 644 usr/local/share/claude-agent/review/harness/seed/postgres/20-templates.sql
 for u in claude-agent.service claude-agent@.service claude-agent-watch.service claude-agent-watch.timer \
          claude-agent-watch-all.service claude-agent-watch-all.timer claude-agent-bridge.service \
          vylo-mirror-sync.service vylo-mirror-sync.timer claude-agent-jobs.service claudeagents.slice claude-agent-monitor.service claude-agent-monitor.timer claude-agent-cleanup.service claude-agent-cleanup.timer claude-review-runner.service; do put 644 "etc/systemd/system/$u"; done

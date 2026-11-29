@@ -79,6 +79,11 @@ for f in $(cd "$R" && find "$SK" -type f | sort); do
   case "$f" in */scripts/*) m=755 ;; *) m=644 ;; esac
   grep -qxF "put $m $f" "$I"; ok $? "install-box.sh installs $f mode $m"
 done
+HN=usr/local/share/claude-agent/review/harness
+for f in $(cd "$R" && find "$HN" -type f | sort); do
+  case "$f" in *.sh) m=755 ;; *) m=644 ;; esac
+  grep -qxF "put $m $f" "$I"; ok $? "install-box.sh installs $f mode $m"
+done
 grep -q 'claude-review-runner.service' "$I" && grep -E 'claude-review-runner.service' "$I" | grep -qv 'enable'; ok $? "install-box.sh installs the runner unit"
 ! grep -E 'systemctl (enable|start|restart).*claude-review-runner' "$I" | grep -qv '^ *#\|echo'; ok $? "install-box.sh never enables or starts the runner"
 grep -E 'review-runner\.env' "$I" | grep -q '\[ ! -f /etc/claude-code/review-runner.env \]'; ok $? "review-runner.env is installed only when missing"

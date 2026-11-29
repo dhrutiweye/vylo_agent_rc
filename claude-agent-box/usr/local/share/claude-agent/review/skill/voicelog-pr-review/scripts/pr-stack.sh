@@ -14,13 +14,28 @@
 # Nothing in the app repos or in vylo-dev-env is edited. The PR is built in a detached worktree
 # under $PR_REVIEW_WORK, and its images are tagged :pr<N>, never :dev, so a later plain `make up`
 # cannot run PR code by accident.
+#
+# Box mode (PR_STACK_PROJECT=prreview, the shared review box): an isolated, capped stack from a
+# prepared source tree. No git, no host Java, no credentials; Maven runs in a container.
+#   pr-stack.sh up-dir <dir> <tag>        copy <dir>, build web/admin/heimdall, start the stack
+#   pr-stack.sh baseline-dir <dir> <tag>  build web from <dir>, run it on 127.0.0.1:28090
+#   pr-stack.sh down-all                  remove the stack, its volumes, images and build copies
+#   pr-stack.sh status | drafts
+# Ports: web 28080/web, admin 28081/admin, heimdall 28082/ums, baseline 28090/web (127.0.0.1 only).
 set -euo pipefail
+
+BOX=0; [ "${PR_STACK_PROJECT:-}" = prreview ] && BOX=1
 
 VL_REPO="${VL_REPO:-$HOME/Documents/code/vylo/voiceLog}"
 AV_REPO="${AV_REPO:-$HOME/Documents/code/python/AudioVerse}"
-DEV_ENV="${DEV_ENV:-$HOME/Documents/code/server/vylo-dev-env}"
+if [ "$BOX" = 1 ]; then
+  DEV_ENV="${DEV_ENV:-/usr/local/share/claude-agent/review/harness}"   # read-only: nothing is written there
+  WORK="${WORK:-$HOME/.cache/prreview}"
+else
+  DEV_ENV="${DEV_ENV:-$HOME/Documents/code/server/vylo-dev-env}"
+  WORK="${PR_REVIEW_WORK:-$HOME/.cache/vylo-pr-review}"
+fi
 DRAFTS="${DRAFTS:-$HOME/Documents/code/vylo/drafts}"
-WORK="${PR_REVIEW_WORK:-$HOME/.cache/vylo-pr-review}"
 MIN_FREE_GB="${MIN_FREE_GB:-10}"
 MODULES=(web admin heimdall)
 
@@ -34,7 +49,8 @@ preflight() {
   docker images >/dev/null 2>&1 || die "Docker is not healthy. If it reports input/output errors, free disk space, then: colima stop && colima start"
   local g; g=$(free_gb)
   [ "$g" -ge "$MIN_FREE_GB" ] || die "only ${g} GB free on this Mac; builds need ~${MIN_FREE_GB} GB. A full disk corrupts the Colima VM. Free space first (docker builder prune -af; colima ssh -- sudo fstrim -av)."
-  [ -f "$DEV_ENV/.env" ] || die "$DEV_ENV/.env is missing"
+  if [ "$BOX" = 1 ]; then [ -f "$DEV_ENV/env.stub" ] || die "$DEV_ENV/env.stub is missing"
+  else [ -f "$DEV_ENV/.env" ] || die "$DEV_ENV/.env is missing"; fi
 }
 
 worktree_at() {  # <repo> <dir> <commit>
@@ -153,6 +169,110 @@ cmd_drafts() {
   mkdir -p "$d"; echo "$d"
 }
 
+# ---------------------------------------------------------------------------------------------
+# Box mode
+# ---------------------------------------------------------------------------------------------
+MAVEN_IMAGE=maven:3.9-eclipse-temurin-21
+box_dc() { docker compose -p prreview --env-file "$WORK/stack.env" "$@" </dev/null; }
+box_infra()    { echo "$DEV_ENV/docker-compose.infra.yml"; }
+box_voicelog() { echo "$DEV_ENV/compose/voicelog.dev.yml"; }
+
+box_check_tag() { case "${1:-}" in ''|*[!A-Za-z0-9_.-]*) die "tag must be letters, digits, . _ - (got '${1:-}')";; esac; }
+
+box_env() {  # <tag> [fresh]: stack.env = env.stub + a CALENDAR_KEY made now + this run's tag and AWS dir
+  mkdir -p "$WORK/fakeaws"; : >"$WORK/fakeaws/credentials"; : >"$WORK/fakeaws/config"
+  [ -f "$DEV_ENV/env.stub" ] || die "$DEV_ENV/env.stub is missing"
+  if [ "${2:-}" = fresh ] || [ ! -f "$WORK/stack.env" ]; then
+    ( umask 077
+      { cat "$DEV_ENV/env.stub"; printf '\nCALENDAR_KEY=%s\nPR_TAG=%s\nPR_FAKE_AWS=%s\n' \
+          "$(head -c 32 /dev/urandom | base64)" "$1" "$WORK/fakeaws"; } >"$WORK/stack.env" )
+  fi
+}
+
+box_build() {  # <dir> <tag> <module...>: copy the tree, build in a container, build the images
+  local src="$1" tag="$2"; shift 2
+  [ -d "$src" ] || die "no such directory: $src"
+  local dir="$WORK/build-$tag" list; list=$(IFS=,; echo "$*")
+  rm -rf "$dir"; cp -a "$src" "$dir"   # the source may be read-only and Maven writes target/
+  say "maven package ($list) in a container"
+  docker run --rm --cpus 2 --memory 3g -v "$dir:/src" -v prreview-m2:/root/.m2 -w /src "$MAVEN_IMAGE" \
+    mvn -q -B -pl "$list" -am -DskipTests package </dev/null || die "maven build failed"
+  local m; for m in "$@"; do
+    docker build -q --build-arg MODULE="$m" -t "prreview-voicelog-$m:$tag" "$dir" >/dev/null 2>"$WORK/docker-build.log" \
+      || { cat "$WORK/docker-build.log" >&2; die "docker build failed for $m"; }
+    say "image prreview-voicelog-$m:$tag"
+  done
+}
+
+box_why() {  # <service> <container>: the Caused by lines of the newest server log
+  echo "--- $1: Caused by" >&2
+  docker exec "$2" sh -c 'f=$(ls -t /data/*/*server.log 2>/dev/null | head -1); [ -n "$f" ] && grep "Caused by" "$f" | tail -n 20' </dev/null >&2 || true
+}
+
+cmd_up_dir() {
+  local src="${1:-}" tag="${2:-}"; [ -n "$src" ] && [ -n "$tag" ] || die "usage: pr-stack.sh up-dir <dir> <tag>"
+  box_check_tag "$tag"; preflight; mkdir -p "$WORK"; box_env "$tag" fresh
+  box_build "$src" "$tag" "${MODULES[@]}"
+  say "infra"
+  box_dc -f "$(box_infra)" up -d postgres mongo redis kafka >/dev/null 2>&1 || die "infra did not start"
+  local i; for i in $(seq 1 60); do
+    docker exec prreview-mongo-1 mongosh --quiet --eval 1 >/dev/null 2>&1 && docker exec prreview-postgres-1 pg_isready -q 2>/dev/null \
+      && docker exec prreview-kafka-1 /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1 && break; sleep 2
+  done
+  bash "$DEV_ENV/seed/kafka/create-topics.sh" </dev/null >/dev/null 2>&1 || say "WARN: topic creation reported an error"
+  docker cp "$DEV_ENV/seed/mongo/seed-mongo.js" prreview-mongo-1:/tmp/seed-mongo.js
+  docker exec prreview-mongo-1 mongosh --quiet /tmp/seed-mongo.js </dev/null >/dev/null
+  bash "$DEV_ENV/seed/e2e-provision.sh" </dev/null >/dev/null 2>&1 || die "seed/e2e-provision.sh failed"
+  say "voiceLog services"
+  box_dc -f "$(box_voicelog)" up -d --no-build --force-recreate heimdall web admin >/dev/null 2>&1 || die "services did not start"
+  local ok=1 s
+  for s in "heimdall:28082/ums" "web:28080/web" "admin:28081/admin"; do
+    if wait_http "http://127.0.0.1:${s#*:}/actuator/health" 100; then say "${s%%:*} healthy"
+    else say "FAIL: ${s%%:*} did not become healthy"; box_why "${s%%:*}" "prreview-${s%%:*}-1"; ok=0; fi
+  done
+  [ "$ok" = 1 ] || die "a service failed to boot; the stack is left up, run down-all to remove it"
+  say "ready. web http://127.0.0.1:28080/web  admin :28081/admin  heimdall :28082/ums"
+}
+
+cmd_baseline_dir() {
+  local src="${1:-}" tag="${2:-}"; [ -n "$src" ] && [ -n "$tag" ] || die "usage: pr-stack.sh baseline-dir <dir> <tag>"
+  box_check_tag "$tag"; preflight; mkdir -p "$WORK"; box_env "$tag"
+  box_build "$src" "$tag" web
+  docker rm -f prreview-baseline-web >/dev/null 2>&1 || true
+  PR_TAG="$tag" box_dc -f "$(box_voicelog)" run -d --no-deps --name prreview-baseline-web -p 127.0.0.1:28090:8080 web >/dev/null 2>&1 \
+    || die "baseline web did not start"
+  wait_http http://127.0.0.1:28090/web/actuator/health 100 || { box_why web prreview-baseline-web; die "baseline web did not become healthy"; }
+  say "baseline web ready on http://127.0.0.1:28090/web (same databases as the PR build)"
+}
+
+cmd_down_all() {
+  mkdir -p "$WORK"; box_env none
+  docker rm -f prreview-baseline-web >/dev/null 2>&1 || true
+  box_dc -f "$(box_voicelog)" down -v >/dev/null 2>&1 || true
+  box_dc -f "$(box_infra)" down -v >/dev/null 2>&1 || true   # -v: the seeded databases do not outlive a review
+  local img; while read -r img; do
+    [ -n "$img" ] && docker image rm -f "$img" >/dev/null 2>&1 || true
+  done < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep '^prreview-voicelog-' || true)
+  rm -rf "$WORK"/build-* 2>/dev/null || true
+  # Maven runs as root in its container, so a build copy can hold files this user may not remove.
+  if ls -d "$WORK"/build-* >/dev/null 2>&1; then
+    docker run --rm -v "$WORK:/w" --entrypoint sh "$MAVEN_IMAGE" -c 'rm -rf /w/build-*' >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK/stack.env" "$WORK/fakeaws"
+  say "stack down, volumes and images removed (the prreview-m2 Maven cache is kept)"
+}
+
+box_refuse() { die "box mode has no '$1': use up-dir, baseline-dir and down-all"; }
+
+if [ "$BOX" = 1 ]; then
+  case "${1:-}" in
+    up-dir) shift; cmd_up_dir "$@";; baseline-dir) shift; cmd_baseline_dir "$@";; down-all) cmd_down_all;;
+    status) cmd_status;; drafts) cmd_drafts;;
+    up|baseline|down) box_refuse "$1";;
+    *) sed -n '17,25p' "$0"; exit 2;;
+  esac
+  exit 0
+fi
 case "${1:-}" in
   up) shift; cmd_up "$@";; baseline) shift; cmd_baseline "$@";; status) cmd_status;;
   down) shift; cmd_down "$@";; drafts) cmd_drafts;;

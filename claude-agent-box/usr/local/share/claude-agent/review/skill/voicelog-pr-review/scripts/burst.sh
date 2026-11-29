@@ -4,7 +4,8 @@
 # 20+ rounds, because a race that shows once in 25 rounds is still a race.
 set -uo pipefail
 N="${1:?n}"; J=$(cat "${2:?jwt file}"); M="${3:?method}"; P="${4:?path}"; shift 4
-BASE="${BASE:-http://localhost:18080/web}"
+if [ "${PR_STACK_PROJECT:-}" = prreview ]; then DEF_BASE=http://127.0.0.1:28080/web; else DEF_BASE=http://localhost:18080/web; fi
+BASE="${BASE:-$DEF_BASE}"
 for i in $(seq 1 "$N"); do
   curl -s -o /dev/null -w '%{http_code}\n' -X "$M" "$BASE$P" -H "Authorization: Bearer $J" \
     -H "X-Tenant-Code: ${TENANT:-TE000}" -H "Content-Type: application/json" "$@" &
