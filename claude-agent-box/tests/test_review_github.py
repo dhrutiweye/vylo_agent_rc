@@ -75,8 +75,8 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(out[0], {"number": 1, "head_sha": "sha1", "author": "alice", "draft": False,
                                   "base": "master", "size": 120, "title": "PR 1"})
         q = [a for a in fake.calls[0] if "search/issues" in a][0]
-        self.assertEqual(q, "search/issues?q=is:pr is:open draft:false review-requested:%s repo:%s base:master"
-                         % (OWNER, REPO))
+        self.assertEqual(q, "search/issues?q=is%3Apr+is%3Aopen+draft%3Afalse+review-requested%3Adhrutiweye"
+                            "+repo%3AWeyeTech%2FvoiceLog+base%3Amaster")
 
     def test_pr_maps_fields(self):
         fake = Fake({"pulls/7": pr_json(7, state="closed", merged=True, adds=3, dels=4)})
@@ -100,6 +100,16 @@ class GitHubTests(unittest.TestCase):
         self.assertFalse(gh.has_review_at(REPO, 9, "abc"))
         self.assertTrue(gh.has_review_at(REPO, 9, "old"))
         self.assertIn("--paginate", fake.calls[0])
+
+    def test_has_review_at_ignores_pending_draft_review(self):
+        fake = Fake({"pulls/9/reviews": [{"user": {"login": OWNER}, "commit_id": "abc", "state": "PENDING"}]})
+        self.assertFalse(rg.GitHub(fake, OWNER).has_review_at(REPO, 9, "abc"))
+
+    def test_unexpected_answers_raise_GitHubError(self):
+        for out in ("not json", "{}"):
+            gh = rg.GitHub(lambda argv, stdin=None, o=out: (0, o), OWNER)
+            with self.assertRaises(rg.GitHubError):
+                gh.pr(REPO, 1)
 
     def test_nonzero_rc_raises_GitHubError(self):
         gh = rg.GitHub(lambda argv: (1, '{"message":"secret body"}'), OWNER)

@@ -3,13 +3,26 @@
 `run(argv, stdin=None) -> (rc, stdout)` (stdin: str or None; passed only when there is one) runs a command as the owner; in production it adds `runuser -u dhrutiman --`, so this
 module never does. A non-zero rc raises GitHubError naming the command's first words, never its output.
 """
+import functools
 import json
+import urllib.parse
 
 EVENTS = ("COMMENT", "REQUEST_CHANGES", "APPROVE")
 
 
 class GitHubError(Exception):
     pass
+
+
+def _wrapped(fn):
+    """An answer that is not the JSON we expect is a GitHubError too, so callers catch one type."""
+    @functools.wraps(fn)
+    def inner(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            raise GitHubError("unexpected answer from gh api in %s: %s" % (fn.__name__, type(e).__name__))
+    return inner
 
 
 def _json_stream(text):
@@ -38,14 +51,17 @@ class GitHub:
     def _api(self, path, *extra):
         return json.loads(self._call(["gh", "api", path, *extra]))
 
+    @_wrapped
     def pr(self, repo, n):
         d = self._api("repos/%s/pulls/%d" % (repo, n))
         return {"state": d["state"], "merged": bool(d.get("merged")), "draft": bool(d.get("draft")),
                 "base": d["base"]["ref"], "author": d["user"]["login"], "head_sha": d["head"]["sha"],
                 "title": d["title"], "size": d["additions"] + d["deletions"]}
 
+    @_wrapped
     def requested(self, repo):
-        q = "search/issues?q=is:pr is:open draft:false review-requested:%s repo:%s base:master" % (self.owner, repo)
+        terms = "is:pr is:open draft:false review-requested:%s repo:%s base:master" % (self.owner, repo)
+        q = "search/issues?q=" + urllib.parse.quote_plus(terms)  # raw spaces make gh hang
         out = []
         for item in self._api(q).get("items", []):
             p = self.pr(repo, item["number"])
@@ -55,16 +71,20 @@ class GitHub:
                         "draft": p["draft"], "base": p["base"], "size": p["size"], "title": p["title"]})
         return out
 
+    @_wrapped
     def checks(self, repo, sha):
         runs = self._api("repos/%s/commits/%s/check-runs" % (repo, sha)).get("check_runs", [])
         return [{"name": r["name"],
                  "state": r.get("conclusion") if r.get("status") == "completed" else r.get("status")}
                 for r in runs]
 
+    @_wrapped
     def has_review_at(self, repo, n, sha):
         out = self._call(["gh", "api", "repos/%s/pulls/%d/reviews" % (repo, n), "--paginate"])
         for page in _json_stream(out):
             for r in page:
+                if r.get("state") == "PENDING":  # an unsubmitted draft is not a review
+                    continue
                 if (r.get("user") or {}).get("login") == self.owner and r.get("commit_id") == sha:
                     return True
         return False
