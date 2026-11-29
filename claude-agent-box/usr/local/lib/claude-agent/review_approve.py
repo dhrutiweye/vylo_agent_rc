@@ -15,7 +15,7 @@ import time
 from review_github import GitHubError
 from review_queue import Entry
 
-COMMAND = re.compile(r"^(approve|yes)\s+(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#)?(\d+)$", re.IGNORECASE)
+COMMAND = re.compile(r"^(approve|yes)\s+(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#)?(\d+)$", re.IGNORECASE | re.ASCII)
 CONFIRM = '#%d has %d blocker(s): %s — approve anyway? Reply "yes %d".'
 
 
@@ -57,6 +57,12 @@ class Offers:
                                         "confirm_pending": False}
         self._save(offers)
 
+    @staticmethod
+    def _valid(offer):
+        return (isinstance(offer, dict) and isinstance(offer.get("sha"), str) and bool(offer["sha"])
+                and isinstance(offer.get("offered_at"), (int, float)) and not isinstance(offer["offered_at"], bool)
+                and isinstance(offer.get("blockers"), list))
+
     # ------------------------------------------------------------------ commands
     def handle(self, command, gh, queue):
         m = COMMAND.match((command or "").strip())
@@ -68,7 +74,7 @@ class Offers:
                 return "I don't review %s." % repo
         else:
             offers = self._load()
-            found = [r for r in self.repos if "%s#%d" % (r, n) in offers]
+            found = [r for r in self.repos if self._valid(offers.get("%s#%d" % (r, n)))]
             if not found:
                 return "Nothing waiting for #%d." % n
             if len(found) > 1:
@@ -76,7 +82,7 @@ class Offers:
             repo = found[0]
         key = "%s#%d" % (repo, n)
         offer = self._load().get(key)
-        if offer is None:
+        if not self._valid(offer):  # missing or malformed (no sha, offered_at or blockers): no offer
             return "Nothing waiting for #%d." % n
         if verb == "yes" and not offer.get("confirm_pending"):
             return "Nothing waiting for #%d." % n

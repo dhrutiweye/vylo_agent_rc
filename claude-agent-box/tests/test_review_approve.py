@@ -230,6 +230,20 @@ class T(unittest.TestCase):
             f.write("{not json")
         self.assertEqual(self.h("approve 5"), "Nothing waiting for #5.")
 
+    def test_malformed_offer_is_no_offer(self):
+        import json
+        good = {"sha": SHA, "blockers": [], "offered_at": NOW}
+        for bad in ({k: v for k, v in good.items() if k != k2} for k2 in good):
+            with open(self.path, "w") as f:
+                json.dump({"%s#5" % REPO: bad}, f)
+            self.assertEqual(self.h("approve 5"), "Nothing waiting for #5.")
+            self.assertEqual(self.h("approve %s#5" % REPO), "Nothing waiting for #5.")
+        self.assertEqual(self.gh.posted, [])
+
+    def test_command_digits_are_ascii_only(self):
+        self.o.offer(REPO, 5, SHA, [])
+        self.assertEqual(self.h("approve \u0665"), "Not a command I know.")
+
 
 if __name__ == "__main__":
     unittest.main()
