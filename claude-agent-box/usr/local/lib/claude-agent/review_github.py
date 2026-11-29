@@ -1,0 +1,88 @@
+"""GitHub calls for the PR review runner, all through `gh api` (REST, JSON out). Stdlib only.
+
+`run(argv) -> (rc, stdout)` runs a command as the owner; in production it adds `runuser -u dhrutiman --`, so this
+module never does. A non-zero rc raises GitHubError naming the command's first words, never its output.
+"""
+import json
+import os
+import tempfile
+
+EVENTS = ("COMMENT", "REQUEST_CHANGES", "APPROVE")
+
+
+class GitHubError(Exception):
+    pass
+
+
+def _json_stream(text):
+    """Parse one JSON value, or several back to back (`gh api --paginate` prints one array per page)."""
+    dec, i, out = json.JSONDecoder(), 0, []
+    text = text.strip()
+    while i < len(text):
+        value, i = dec.raw_decode(text, i)
+        out.append(value)
+        while i < len(text) and text[i].isspace():
+            i += 1
+    return out
+
+
+class GitHub:
+    def __init__(self, run, owner_login):
+        self._run = run
+        self.owner = owner_login
+
+    def _call(self, argv):
+        rc, out = self._run(argv)
+        if rc != 0:
+            raise GitHubError("command failed (rc=%s): %s" % (rc, " ".join(argv[:3])))
+        return out
+
+    def _api(self, path, *extra):
+        return json.loads(self._call(["gh", "api", path, *extra]))
+
+    def pr(self, repo, n):
+        d = self._api("repos/%s/pulls/%d" % (repo, n))
+        return {"state": d["state"], "merged": bool(d.get("merged")), "draft": bool(d.get("draft")),
+                "base": d["base"]["ref"], "author": d["user"]["login"], "head_sha": d["head"]["sha"],
+                "title": d["title"], "size": d["additions"] + d["deletions"]}
+
+    def requested(self, repo):
+        q = "search/issues?q=is:pr is:open draft:false review-requested:%s repo:%s base:master" % (self.owner, repo)
+        out = []
+        for item in self._api(q).get("items", []):
+            p = self.pr(repo, item["number"])
+            if p["draft"] or p["author"] == self.owner or p["base"] != "master":
+                continue
+            out.append({"number": item["number"], "head_sha": p["head_sha"], "author": p["author"],
+                        "draft": p["draft"], "base": p["base"], "size": p["size"], "title": p["title"]})
+        return out
+
+    def checks(self, repo, sha):
+        runs = self._api("repos/%s/commits/%s/check-runs" % (repo, sha)).get("check_runs", [])
+        return [{"name": r["name"],
+                 "state": r.get("conclusion") if r.get("status") == "completed" else r.get("status")}
+                for r in runs]
+
+    def has_review_at(self, repo, n, sha):
+        out = self._call(["gh", "api", "repos/%s/pulls/%d/reviews" % (repo, n), "--paginate"])
+        for page in _json_stream(out):
+            for r in page:
+                if (r.get("user") or {}).get("login") == self.owner and r.get("commit_id") == sha:
+                    return True
+        return False
+
+    def post_review(self, repo, n, sha, event, body):
+        if event not in EVENTS:
+            raise ValueError("event must be one of %s" % (EVENTS,))
+        fd, path = tempfile.mkstemp(prefix="review-body-")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(body)
+            self._call(["gh", "api", "-X", "POST", "repos/%s/pulls/%d/reviews" % (repo, n),
+                        "-f", "commit_id=%s" % sha, "-f", "event=%s" % event, "-F", "body=@%s" % path])
+        finally:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
