@@ -142,6 +142,8 @@ class TestReviewExec(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--output-format") + 1], "json")
         self.assertEqual(cmd[cmd.index("--append-system-prompt") + 1], "BE CAREFUL")
         self.assertEqual(cmd[cmd.index("--model") + 1], "opus")
+        self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "user")
+        self.assertIn("--strict-mcp-config", cmd)
         self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
 
     def test_missing_token_is_signin_shaped(self):

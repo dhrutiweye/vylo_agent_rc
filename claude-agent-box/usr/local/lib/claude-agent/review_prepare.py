@@ -179,6 +179,13 @@ def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutima
             os.remove(tar)
         except OSError:
             pass
+    # The PR's own Claude config is data, never config: a hook or MCP server in it would run in the review session.
+    aside = os.path.join(run_dir, "in", "pr-claude")
+    for item in (".claude", ".mcp.json"):
+        path = os.path.join(src, item)
+        if os.path.lexists(path):
+            os.makedirs(aside, exist_ok=True)
+            os.rename(path, os.path.join(aside, item))
 
     diff = own(["git", "-C", clone, "diff", "origin/master...%s" % entry.sha])
     pr = gh.pr_view(entry.repo, entry.pr)

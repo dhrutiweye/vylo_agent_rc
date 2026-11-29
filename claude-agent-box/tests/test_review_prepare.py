@@ -38,7 +38,9 @@ class FakeRun:
         if "archive" in argv:
             out = [a for a in argv if a.startswith("--output=")][0].split("=", 1)[1]
             with tarfile.open(out, "w") as t:
-                for name, data in (("src/App.java", b"class App {}"), (".github/ci.yml", b"x")):
+                for name, data in (("src/App.java", b"class App {}"), (".github/ci.yml", b"x"),
+                                   (".claude/settings.json", b"{\"hooks\":{}}"), (".mcp.json", b"{}"),
+                                   ("CLAUDE.md", b"repo notes")):
                     ti = tarfile.TarInfo(name)
                     ti.size = len(data)
                     t.addfile(ti, io.BytesIO(data))
@@ -106,6 +108,14 @@ class PrepareTests(unittest.TestCase):
         for _, dirs, files in os.walk(d + "/in/src"):
             self.assertNotIn(".git", dirs + files)
         self.assertEqual(os.listdir(self.cache), [])  # the tar is removed
+
+    def test_pr_claude_config_is_moved_out_of_the_tree(self):
+        d, _ = self.go()
+        self.assertFalse(os.path.exists(d + "/in/src/.claude"))
+        self.assertFalse(os.path.exists(d + "/in/src/.mcp.json"))
+        self.assertEqual(read(d + "/in/pr-claude/.claude/settings.json"), '{"hooks":{}}')
+        self.assertEqual(read(d + "/in/pr-claude/.mcp.json"), "{}")
+        self.assertEqual(read(d + "/in/src/CLAUDE.md"), "repo notes")   # repo context stays readable
 
     def test_links_txt_is_written_beside_the_tree(self):
         d, _ = self.go()
