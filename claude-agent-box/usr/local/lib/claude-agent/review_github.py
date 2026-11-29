@@ -7,6 +7,8 @@ import functools
 import json
 import urllib.parse
 
+PR_VIEW_FIELDS = ("title,body,author,baseRefName,headRefName,headRefOid,files,additions,deletions,labels,"
+                  "reviewRequests,state,reviews")
 EVENTS = ("COMMENT", "REQUEST_CHANGES", "APPROVE")
 
 
@@ -57,6 +59,15 @@ class GitHub:
         return {"state": d["state"], "merged": bool(d.get("merged")), "draft": bool(d.get("draft")),
                 "base": d["base"]["ref"], "author": d["user"]["login"], "head_sha": d["head"]["sha"],
                 "title": d["title"], "size": d["additions"] + d["deletions"]}
+
+    @_wrapped
+    def pr_view(self, repo, n):
+        """The full `gh pr view` JSON the reviewer reads (title, body, files, labels, reviews, ...)."""
+        out = self._call(["gh", "pr", "view", str(n), "--repo", repo, "--json", PR_VIEW_FIELDS])
+        d = json.loads(out)
+        if not isinstance(d, dict):
+            raise TypeError("not an object")
+        return d
 
     @_wrapped
     def requested(self, repo):

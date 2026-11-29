@@ -105,6 +105,21 @@ class GitHubTests(unittest.TestCase):
         fake = Fake({"pulls/9/reviews": [{"user": {"login": OWNER}, "commit_id": "abc", "state": "PENDING"}]})
         self.assertFalse(rg.GitHub(fake, OWNER).has_review_at(REPO, 9, "abc"))
 
+    def test_pr_view_runs_gh_pr_view_with_the_fields_and_parses_json(self):
+        fake = Fake({"pr view 7": {"title": "T", "files": []}})
+        d = rg.GitHub(fake, OWNER).pr_view(REPO, 7)
+        self.assertEqual(d, {"title": "T", "files": []})
+        argv = fake.calls[0]
+        self.assertEqual(argv[:6], ["gh", "pr", "view", "7", "--repo", REPO])
+        self.assertEqual(argv[6], "--json")
+        self.assertEqual(argv[7], "title,body,author,baseRefName,headRefName,headRefOid,files,additions,"
+                                  "deletions,labels,reviewRequests,state,reviews")
+
+    def test_pr_view_bad_answer_raises_GitHubError(self):
+        gh = rg.GitHub(lambda argv, stdin=None: (0, "nope"), OWNER)
+        with self.assertRaises(rg.GitHubError):
+            gh.pr_view(REPO, 7)
+
     def test_unexpected_answers_raise_GitHubError(self):
         for out in ("not json", "{}"):
             gh = rg.GitHub(lambda argv, stdin=None, o=out: (0, o), OWNER)
