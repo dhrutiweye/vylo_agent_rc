@@ -478,13 +478,14 @@ mcp_check() {
   fi
 
   # Per-user MCP allow-list. ${MCP_POLICY_DIR:-/etc/claude-code}/mcp-allow.txt lists substrings of the MCP servers agents may
-  # use (jira, github); the users in ${MCP_POLICY_DIR:-/etc/claude-code}/mcp-all-users.txt (admins) are unrestricted. This also
-  # covers the claude.ai connectors (Gmail, Drive, Calendar, Notion ...) that arrive with a colleague's OWN
-  # Claude login: they are never needed here and would reach that person's mail and files.
+  # use (jira, github, claude_ai); the users in ${MCP_POLICY_DIR:-/etc/claude-code}/mcp-all-users.txt (admins) are unrestricted.
+  # claude_ai = the claude.ai connectors (Gmail, Drive, Calendar, Notion ...) of the person's OWN Claude login (decision
+  # 2026-11-29): reads are free, anything that sends or changes asks the person (and is refused in Chat runs and jobs),
+  # and a run answering a colleague never reaches them (answer mode allows only Jira and GitHub).
   if ! grep -qxF "$(id -un)" ${MCP_POLICY_DIR:-/etc/claude-code}/mcp-all-users.txt 2>/dev/null; then
     local a ok=0
     while IFS= read -r a; do [ -n "$a" ] && [[ $server == *"$a"* ]] && ok=1; done < ${MCP_POLICY_DIR:-/etc/claude-code}/mcp-allow.txt 2>/dev/null
-    [ "$ok" = 1 ] || decide deny "This MCP server is not enabled for agents (${server}); only Jira and GitHub are."
+    [ "$ok" = 1 ] || decide deny "This MCP server is not enabled for agents (${server}); only Jira, GitHub and your own Claude connectors are."
   fi
   name=$(sed -E 's/^[a-z0-9]+_(mcp|oss)-//; s/^(notion|jira|confluence)[-_]//' <<<"$name")
   lname=$(sed -E 's/([a-z0-9])([A-Z])/\1_\2/g' <<<"$name" | tr 'A-Z-' 'a-z_')

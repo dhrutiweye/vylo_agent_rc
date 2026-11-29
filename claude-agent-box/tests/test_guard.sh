@@ -91,6 +91,19 @@ t deny  mcp__claude_ai_Gmail__search_threads '{}'
 t deny  mcp__claude_ai_Google_Drive__read_file_content '{}'
 t deny  mcp__claude_ai_Notion__notion-fetch '{}'
 t allow mcp__plugin_github_github__get_pull_request '{}'
+echo "== the box's own allow list: Jira, GitHub and the person's Claude connectors"
+BP=$(mktemp -d); cp "$(dirname "$0")/../etc/claude-code/mcp-allow.txt" "$BP/mcp-allow.txt"; : >"$BP/mcp-all-users.txt"
+export MCP_POLICY_DIR=$BP
+t allow mcp__claude_ai_Gmail__search_threads '{}'
+t allow mcp__claude_ai_Google_Drive__read_file_content '{}'
+t allow mcp__claude_ai_Google_Calendar__list_events '{}'
+t ask   mcp__claude_ai_Gmail__send_message '{}'
+t ask   mcp__claude_ai_Google_Drive__share_file '{}'
+t deny  mcp__MongoDB__find '{}'
+t deny  mcp__wheelseye-kubernetes-mcp__kubernetes_mcp-pods_list '{}'
+CLAUDE_AGENT_JOB=chat-t1 t deny mcp__claude_ai_Gmail__send_message '{}'
+CLAUDE_AGENT_JOB=ask-a1 t deny mcp__claude_ai_Gmail__search_threads '{}'
+export MCP_POLICY_DIR=$PD
 printf '%s\n' "$(id -un)" >"$PD/mcp-all-users.txt"
 echo "== admin user is unrestricted"
 t allow mcp__wheelseye-kubernetes-mcp__kubernetes_mcp-pods_list '{}'

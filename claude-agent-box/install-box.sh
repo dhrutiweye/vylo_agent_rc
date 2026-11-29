@@ -51,7 +51,7 @@ if [ ! -f /etc/claude-code/agent-jobs.env ]; then put 644 etc/claude-code/agent-
 # sessions per person: never overwritten (sessions-enable edits it); readable by agents, the guard and agent-run
 if [ ! -f /etc/claude-code/agent-sessions.conf ]; then install -D -m 644 -o root -g root "$HERE/etc/claude-code/agent-sessions.conf" /etc/claude-code/agent-sessions.conf; fi
 put 644 etc/claude-code/CLAUDE.md            # instructions every agent on the box reads: notify-me, agent-job
-put 644 etc/claude-code/mcp-allow.txt        # MCP servers colleagues' agents may use (substrings): jira, github
+put 644 etc/claude-code/mcp-allow.txt        # MCP servers colleagues' agents may use (substrings): jira, github, claude_ai (their own Claude connectors)
 put 644 etc/claude-code/mcp-all-users.txt    # admin users, unrestricted: ubuntu
 
 # audit log file for the original agent user, so its hooks have somewhere to write
