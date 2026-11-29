@@ -93,53 +93,47 @@ def _refuse(member):
     raise PrepareError("unsafe archive member refused: %s" % member)
 
 
-def _within(path):
-    """A relative path that stays inside the tree it is resolved against."""
-    n = os.path.normpath(path)
-    return not os.path.isabs(path) and n != ".." and not n.startswith("../")
+def _line(text):
+    return str(text).replace("\r", "\\r").replace("\n", "\\n")
 
 
 def _checked_members(tar):
-    """The members of `tar`, or PrepareError naming the first unsafe one (never its link target).
+    """(files to extract, ["name -> target", ...] for the links left out), or PrepareError naming the first bad member.
 
-    Refuses absolute or `..` names, links leaving the tree, devices and fifos, and any member written through an
-    earlier link. Owners and setuid/setgid/sticky bits are dropped from what is returned.
+    Links are never extracted: with none on disk nothing can be written through one, and no link target is ever
+    resolved. Absolute or `..` names, devices and fifos refuse the whole archive (the member's name only is
+    reported). Owners and setuid/setgid/sticky bits are dropped from what is returned.
     """
-    links, members = set(), []
+    keep, links = [], []
     for m in tar.getmembers():
-        name = os.path.normpath(m.name)
-        if os.path.isabs(m.name) or not _within(m.name) or ".." in m.name.split("/"):
+        if os.path.isabs(m.name) or ".." in m.name.split("/"):
             _refuse(m.name)
         if m.isdev() or m.isfifo():
             _refuse(m.name)
-        parts = name.split("/")
-        if any("/".join(parts[:i]) in links for i in range(1, len(parts))):
-            _refuse(m.name)
-        if m.issym():
-            if not _within(os.path.join(os.path.dirname(name), m.linkname)) or os.path.isabs(m.linkname):
-                _refuse(m.name)
-            links.add(name)
-        elif m.islnk():
-            if not _within(m.linkname):
-                _refuse(m.name)
-            links.add(name)
+        if m.issym() or m.islnk():
+            links.append("%s -> %s" % (_line(m.name), _line(m.linkname)))
+            continue
         m.uid = m.gid = 0
         m.uname = m.gname = ""
         m.mode &= 0o777
-        members.append(m)
-    return members
+        keep.append(m)
+    return keep, links
 
 
 def extract_tree(tar_path, dest):
-    """Unpack the owner's `git archive` into dest without trusting it (the PR's author chose its contents)."""
+    """Unpack the owner's `git archive` into dest without trusting it (the PR's author chose its contents).
+
+    Returns the symlinks and hardlinks it skipped, as "name -> target" lines.
+    """
     try:
         with tarfile.open(tar_path, "r:") as tar:
+            members, links = _checked_members(tar)
             if getattr(tarfile, "data_filter", None) is not None:
-                tar.extractall(dest, filter="data")
+                tar.extractall(dest, members=members, filter="data")  # defence in depth for regular files
             else:
-                members = _checked_members(tar)
                 kw = {"filter": "fully_trusted"} if hasattr(tarfile, "fully_trusted_filter") else {}
                 tar.extractall(dest, members=members, **kw)
+        return links
     except tarfile.FilterError as e:
         _refuse(getattr(getattr(e, "tarinfo", None), "name", "?"))
     except (tarfile.TarError, OSError) as e:
@@ -179,7 +173,7 @@ def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutima
     tar = os.path.join(cache_dir, "%s-%s.tar" % (name, sha7))
     own(["git", "-C", clone, "archive", "--format=tar", "--output=" + tar, entry.sha])
     try:
-        extract_tree(tar, src)
+        links = extract_tree(tar, src)
     finally:
         try:
             os.remove(tar)
@@ -193,6 +187,8 @@ def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutima
     files["jira.json"] = jira.context(m.group(0)) if m else {}
     with open(os.path.join(run_dir, "in", "diff.patch"), "w", encoding="utf-8", errors="replace") as f:
         f.write(diff)
+    with open(os.path.join(run_dir, "in", "links.txt"), "w", encoding="utf-8", errors="replace") as f:
+        f.write("".join(l + "\n" for l in links))
     for fname, data in files.items():
         with open(os.path.join(run_dir, "in", fname), "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)

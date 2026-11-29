@@ -98,6 +98,10 @@ class PrepareTests(unittest.TestCase):
             self.assertNotIn(".git", dirs + files)
         self.assertEqual(os.listdir(self.cache), [])  # the tar is removed
 
+    def test_links_txt_is_written_beside_the_tree(self):
+        d, _ = self.go()
+        self.assertEqual(read(d + "/in/links.txt"), "")
+
     def test_fetch_is_run_as_owner(self):
         _, run = self.go()
         gitish = [c for c in run.calls if "git" in c]
@@ -285,39 +289,57 @@ class ExtractTests(unittest.TestCase):
                     self.assertNotIn(secret_target, str(cm.exception))
                 self.assertEqual(os.listdir(self.outside), [])
 
-    def test_symlink_then_file_escape_is_refused_and_writes_nothing_outside(self):
-        self.refused([("x", "sym", self.outside), ("x/y", "file", b"pwn")], secret_target=self.outside)
-
-    def test_relative_symlink_escape_then_file_is_refused(self):
-        self.refused([("a", "sym", "../outside"), ("a/y", "file", b"pwn")])
-
     def test_absolute_and_dotdot_names_are_refused(self):
         self.refused([("/etc/x", "file", b"p")], fallback_only=True)
         self.refused([("a/../../x", "file", b"p")])
-
-    def test_symlink_and_hardlink_targets_outside_are_refused(self):
-        self.refused([("l", "sym", "/etc/passwd")])
-        self.refused([("l", "sym", "../../etc")])
-        self.refused([("l", "hard", "/etc/passwd")])
-        self.refused([("l", "hard", "../x")])
 
     def test_devices_and_fifos_are_refused(self):
         self.refused([("d", "dev", None)])
         self.refused([("f", "fifo", None)])
 
-    def test_normal_archive_extracts_without_owner_or_setuid(self):
-        make_tar(self.tar, [("src", "dir", None), ("src/A.java", "file", b"class A {}"),
-                            ("link", "sym", "src/A.java")])
+    def extract_each(self, members):
+        """Extract on both paths; yields (label, dest, links) with dest fresh per path."""
+        make_tar(self.tar, members)
         for label, patch in self.paths():
+            dest = os.path.join(self.dest, label)
+            os.makedirs(dest)
             with self.subTest(label), patch:
-                dest = os.path.join(self.dest, label)
-                os.makedirs(dest)
-                rp.extract_tree(self.tar, dest)
-                self.assertEqual(read(dest + "/src/A.java"), "class A {}")
-                self.assertTrue(os.path.islink(dest + "/link"))
-                self.assertEqual(os.stat(dest + "/src/A.java").st_mode & 0o7000, 0)
-                if os.geteuid() != 0:
-                    self.assertEqual(os.stat(dest + "/src/A.java").st_uid, os.geteuid())
+                yield label, dest, rp.extract_tree(self.tar, dest)
+
+    def no_links_under(self, dest):
+        for d, dirs, files in os.walk(dest):
+            for n in dirs + files:
+                self.assertFalse(os.path.islink(os.path.join(d, n)), n)
+
+    def test_link_chain_bypass_creates_no_link_and_writes_nothing_outside(self):
+        for _, dest, links in self.extract_each([
+                ("a", "sym", "."), ("c", "sym", "a/.."), ("e", "sym", "c/.."), ("e/x", "file", b"pwn")]):
+            self.no_links_under(dest)
+            self.assertEqual(os.listdir(self.outside), [])
+            self.assertEqual(os.listdir(self.dest).count("x"), 0)
+            self.assertEqual(links, ["a -> .", "c -> a/..", "e -> c/.."])
+
+    def test_symlink_then_file_is_skipped_and_listed(self):
+        for _, dest, links in self.extract_each([("x", "sym", self.outside), ("x/y", "file", b"pwn")]):
+            self.no_links_under(dest)
+            self.assertEqual(os.listdir(self.outside), [])
+            self.assertEqual(links, ["x -> " + self.outside])
+
+    def test_hardlink_to_outside_path_is_skipped_and_listed(self):
+        for _, dest, links in self.extract_each([("h", "hard", "/etc/passwd"), ("ok", "file", b"1")]):
+            self.assertFalse(os.path.lexists(dest + "/h"))
+            self.assertEqual(links, ["h -> /etc/passwd"])
+            self.assertEqual(read(dest + "/ok"), "1")
+
+    def test_normal_archive_with_in_tree_symlink_extracts_files_and_lists_link(self):
+        for _, dest, links in self.extract_each([
+                ("src", "dir", None), ("src/A.java", "file", b"class A {}"), ("link", "sym", "src/A.java")]):
+            self.assertEqual(read(dest + "/src/A.java"), "class A {}")
+            self.assertFalse(os.path.lexists(dest + "/link"))
+            self.assertEqual(links, ["link -> src/A.java"])
+            self.assertEqual(os.stat(dest + "/src/A.java").st_mode & 0o7000, 0)
+            if os.geteuid() != 0:
+                self.assertEqual(os.stat(dest + "/src/A.java").st_uid, os.geteuid())
 
 
 if __name__ == "__main__":
