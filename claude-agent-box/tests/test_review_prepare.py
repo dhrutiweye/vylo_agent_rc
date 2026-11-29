@@ -83,6 +83,15 @@ class PrepareTests(unittest.TestCase):
         d = rp.prepare(entry(), gh or FakeGH(), jira or FakeJira(), run, self.root, cache_dir=self.cache, **kw)
         return d, run
 
+    def test_unreadable_checks_are_noted_not_fatal(self):
+        import review_github
+        class NoChecks(FakeGH):
+            def checks(self, repo, sha):
+                raise review_github.GitHubError("command failed (rc=1): gh api repos/x")
+        d, _ = self.go(gh=NoChecks())
+        self.assertEqual(json.loads(read(d + "/in/checks.json")),
+                         {"unavailable": "the box's GitHub token cannot read CI checks"})
+
     def test_run_dir_name_and_files(self):
         d, _ = self.go()
         self.assertEqual(d, os.path.join(self.root, "voiceLog-5-abcdef1"))

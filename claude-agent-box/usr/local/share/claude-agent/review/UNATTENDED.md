@@ -52,7 +52,8 @@ the run folder, say so in the review as "I could not check X".
 4. **CI.** Read `checks.json`. A red required check is a blocker. The required checks (branch protection, 29 Nov)
    are exactly `checker / validate-pr-label`, `Convention checks`, `Convention suite requested`, `make verify` and
    `make features`. A pending check is not a blocker: note it in
-   "What I ran".
+   "What I ran". If `checks.json` is an object with `unavailable`, CI could not be read: say so in "What I ran"
+   and treat CI as unknown, never as a blocker.
 5. **Contract scan.** The contract surface is `web/openapi/*.json`, request and response DTOs, `contracts/**`
    (Spring Cloud Contract YAMLs, Kafka, Mongo schemas), `@Document` and `@Entity` fields and indexes, and flag
    defaults. Classify each change:

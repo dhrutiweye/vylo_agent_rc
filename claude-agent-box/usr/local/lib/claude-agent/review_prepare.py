@@ -182,7 +182,13 @@ def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutima
 
     diff = own(["git", "-C", clone, "diff", "origin/master...%s" % entry.sha])
     pr = gh.pr_view(entry.repo, entry.pr)
-    files = {"pr.json": pr, "checks.json": gh.checks(entry.repo, entry.sha)}
+    try:
+        checks = gh.checks(entry.repo, entry.sha)
+    except Exception as e:  # noqa: BLE001 - a token without Checks: read must not stop the review
+        if type(e).__name__ != "GitHubError":
+            raise
+        checks = {"unavailable": "the box's GitHub token cannot read CI checks"}
+    files = {"pr.json": pr, "checks.json": checks}
     m = VOIC_KEY.search(pr.get("title") or "")
     files["jira.json"] = jira.context(m.group(0)) if m else {}
     with open(os.path.join(run_dir, "in", "diff.patch"), "w", encoding="utf-8", errors="replace") as f:
