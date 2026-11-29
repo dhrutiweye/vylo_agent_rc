@@ -1,0 +1,242 @@
+"""Tests for reading the review result and the text built from it (review_result.py). No network.
+
+  python3 -m unittest tests.test_review_result     (from the bundle directory)
+"""
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, "..", "usr", "local", "lib", "claude-agent"))
+import review_queue as rq  # noqa: E402
+import review_result as rr  # noqa: E402
+
+REVIEW_DIR = os.path.join(HERE, "..", "usr", "local", "share", "claude-agent", "review")
+SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+PR = {"title": "Add folder rules", "author": "priyanshu"}
+
+
+def good(**kw):
+    r = {"sha": SHA, "verdict": "clean", "ran_on_stack": False, "not_run_reason": "stack not enabled yet",
+         "blockers": [], "decisions": [], "suggestions": [],
+         "contract": {"breaking": [], "additive": [], "frontend_owner": None},
+         "review_body": "@priyanshu looks good.", "report_path": "/x/out/report.md"}
+    r.update(kw)
+    return r
+
+
+def entry():
+    return rq.Entry(repo="WeyeTech/voiceLog", pr=749, sha=SHA, source="push", size=10)
+
+
+class TestLoad(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.run = self.tmp.name
+        os.mkdir(os.path.join(self.run, "out"))
+        self.path = os.path.join(self.run, "out", "result.json")
+        self.uid = os.getuid()
+
+    def write(self, obj):
+        with open(self.path, "w") as f:
+            f.write(obj if isinstance(obj, str) else json.dumps(obj))
+
+    def refused(self, why=None, uid=None):
+        with self.assertRaises(rr.BadResult) as cm:
+            rr.load(self.run, self.uid if uid is None else uid, SHA)
+        if why:
+            self.assertIn(why, str(cm.exception))
+
+    def test_good_result_loads(self):
+        self.write(good())
+        self.assertEqual(rr.load(self.run, self.uid, SHA)["verdict"], "clean")
+
+    def test_missing_file_is_refused(self):
+        self.refused()
+
+    def test_symlink_is_refused(self):
+        real = os.path.join(self.run, "real.json")
+        with open(real, "w") as f:
+            json.dump(good(), f)
+        os.symlink(real, self.path)
+        self.refused()
+
+    def test_oversized_is_refused(self):
+        self.write(good(review_body="x" * 300000))
+        self.refused()
+
+    def test_wrong_owner_is_refused(self):
+        self.write(good())
+        self.refused(uid=self.uid + 1)
+
+    def test_wrong_sha_is_refused(self):
+        self.write(good(sha="f" * 40))
+        self.refused("wrong sha")
+
+    def test_malformed_is_refused(self):
+        self.write("{not json")
+        self.refused()
+        self.write("[1]")
+        self.refused()
+
+    def test_blocked_without_blockers_is_refused(self):
+        self.write(good(verdict="blocked"))
+        self.refused()
+
+    def test_blockers_with_clean_verdict_is_refused(self):
+        self.write(good(blockers=[{"title": "t", "detail": "d"}]))
+        self.refused()
+
+    def test_missing_reason_when_not_run_is_refused(self):
+        self.write(good(not_run_reason=None))
+        self.refused()
+        self.write(good(not_run_reason=""))
+        self.refused()
+
+    def test_ran_on_stack_needs_no_reason(self):
+        self.write(good(ran_on_stack=True, not_run_reason=None))
+        self.assertTrue(rr.load(self.run, self.uid, SHA)["ran_on_stack"])
+
+    def test_extra_key_is_refused(self):
+        self.write(good(sneaky=1))
+        self.refused()
+
+    def test_missing_key_and_wrong_types_are_refused(self):
+        r = good(); del r["suggestions"]
+        self.write(r); self.refused()
+        self.write(good(ran_on_stack="no")); self.refused()
+        self.write(good(verdict="maybe")); self.refused()
+        self.write(good(review_body="")); self.refused()
+        self.write(good(decisions=[{"title": "t" * 121, "question": "q"}])); self.refused()
+        self.write(good(blockers=[{"title": "t"}], verdict="blocked")); self.refused()
+        self.write(good(contract={"breaking": [], "additive": []})); self.refused()
+
+    def test_reason_never_carries_file_content(self):
+        self.write(good(sneaky="SECRET-TOKEN"))
+        with self.assertRaises(rr.BadResult) as cm:
+            rr.load(self.run, self.uid, SHA)
+        self.assertNotIn("SECRET-TOKEN", str(cm.exception))
+
+
+class TestReviewBody(unittest.TestCase):
+    def test_short_body_is_unchanged(self):
+        self.assertEqual(rr.review_body(good()), "@priyanshu looks good.")
+
+    def test_review_body_truncates_at_60000(self):
+        out = rr.review_body(good(review_body="x" * 70000))
+        self.assertEqual(len(out), 60000)
+        self.assertTrue(out.endswith("… (truncated, full report on the box)"))
+
+    def test_exactly_60000_is_kept(self):
+        self.assertEqual(len(rr.review_body(good(review_body="y" * 60000))), 60000)
+
+
+def decs(n, long=False):
+    return [{"title": "Decision %d" % i, "question": ("why " * 60 if long else "why?")} for i in range(1, n + 1)]
+
+
+class TestChatText(unittest.TestCase):
+    def test_chat_text_clean_copy_exact(self):
+        r = good(ran_on_stack=True, not_run_reason=None,
+                 decisions=[{"title": "New collection", "question": "is it needed?"},
+                            {"title": "Flag default", "question": "on or off?"}])
+        self.assertEqual(
+            rr.chat_text(entry(), PR, r, False),
+            '#749 Add folder rules by priyanshu — clean at a1b2c3d (run on stack). '
+            'Decisions: 1) New collection — is it needed? 2) Flag default — on or off?. '
+            'Approving merges it. Reply "approve 749".')
+
+    def test_chat_text_clean_without_decisions_omits_sentence(self):
+        self.assertEqual(
+            rr.chat_text(entry(), PR, good(), False),
+            '#749 Add folder rules by priyanshu — clean at a1b2c3d (NOT run: stack not enabled yet). '
+            'Approving merges it. Reply "approve 749".')
+
+    def test_chat_text_blocked_copy_exact(self):
+        r = good(verdict="blocked", blockers=[{"title": "Red CI", "detail": "make verify fails"},
+                                              {"title": "No ownership test", "detail": "GET /x/{id}"}])
+        self.assertEqual(
+            rr.chat_text(entry(), PR, r, False),
+            '#749 — request changes posted at a1b2c3d: 1) Red CI — make verify fails 2) No ownership test — GET /x/{id}. '
+            'If a blocker is wrong, reply "approve 749".')
+
+    def test_newlines_are_stripped(self):
+        r = good(decisions=[{"title": "A\nB", "question": "x\r\ny\n\nz"}])
+        out = rr.chat_text(entry(), PR, r, False)
+        self.assertNotIn("\n", out)
+        self.assertIn("1) A B — x y z", out)
+
+    def test_chat_text_fits_3000_and_keeps_reply_line(self):
+        out = rr.chat_text(entry(), PR, good(decisions=decs(40, long=True)), False)
+        self.assertLessEqual(len(out), 3000)
+        self.assertTrue(out.startswith("#749 Add folder rules by priyanshu — clean at a1b2c3d"))
+        self.assertTrue(out.endswith('Approving merges it. Reply "approve 749".'))
+
+    def test_over_budget_cuts_to_titles_first(self):
+        out = rr.chat_text(entry(), PR, good(decisions=decs(30, long=True)), False)
+        self.assertLessEqual(len(out), 3000)
+        self.assertIn("1) Decision 1 2) Decision 2", out)
+        self.assertNotIn("why why", out)
+        self.assertNotIn("more", out)
+
+    def test_over_budget_still_adds_plus_k_more(self):
+        out = rr.chat_text(entry(), PR, good(decisions=decs(400, long=True)), False)
+        self.assertLessEqual(len(out), 3000)
+        self.assertRegex(out, r"\+\d+ more")
+        k = int(re.search(r"\+(\d+) more", out).group(1))
+        shown = len(re.findall(r"\d+\) Decision", out))
+        self.assertEqual(shown + k, 400)
+
+    def test_blocked_fits_3000(self):
+        bl = [{"title": "Blocker %d" % i, "detail": "bad " * 80} for i in range(1, 30)]
+        out = rr.chat_text(entry(), PR, good(verdict="blocked", blockers=bl), False)
+        self.assertLessEqual(len(out), 3000)
+        self.assertTrue(out.endswith('If a blocker is wrong, reply "approve 749".'))
+
+    def test_dry_run_copy(self):
+        clean = rr.chat_text(entry(), PR, good(), True)
+        self.assertTrue(clean.startswith("[dry run] #749 "))
+        self.assertTrue(clean.endswith(' Would post: COMMENT.'))
+        r = good(verdict="blocked", blockers=[{"title": "t", "detail": "d"}])
+        blocked = rr.chat_text(entry(), PR, r, True)
+        self.assertTrue(blocked.endswith(' Would post: REQUEST_CHANGES.'))
+
+    def test_dry_run_fits_3000(self):
+        out = rr.chat_text(entry(), PR, good(decisions=decs(400, long=True)), True)
+        self.assertLessEqual(len(out), 3000)
+        self.assertTrue(out.endswith(' Would post: COMMENT.'))
+
+
+class TestUnattendedDoc(unittest.TestCase):
+    def setUp(self):
+        with open(os.path.join(REVIEW_DIR, "result.schema.json")) as f:
+            self.schema = json.load(f)
+        with open(os.path.join(REVIEW_DIR, "UNATTENDED.md")) as f:
+            self.md = f.read()
+
+    def test_schema_keys_match_validator(self):
+        self.assertEqual(set(self.schema["properties"]), set(rr.REQUIRED_KEYS))
+        self.assertEqual(set(self.schema["required"]), set(rr.REQUIRED_KEYS))
+        self.assertIs(self.schema["additionalProperties"], False)
+
+    def test_unattended_md_names_result_path_and_schema_fields(self):
+        named = set(re.findall(r"^- `([a-z_]+)`", self.md, re.M))
+        self.assertEqual(named, set(self.schema["properties"]))
+        self.assertIn("out/result.json", self.md)
+        self.assertIn("out/report.md", self.md)
+
+    def test_unattended_md_pins_this_phase(self):
+        self.assertIn("stack not enabled yet", self.md)
+        self.assertIn("Review could not complete", self.md)
+
+    def test_an_example_in_the_doc_passes_the_validator(self):
+        m = re.search(r"```json\n(.*?)```", self.md, re.S)
+        self.assertIsNotNone(m)
+        rr._validate(json.loads(m.group(1)), json.loads(m.group(1))["sha"])
+
+
+if __name__ == "__main__":
+    unittest.main()
