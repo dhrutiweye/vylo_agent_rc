@@ -134,11 +134,21 @@ class PrepareTests(unittest.TestCase):
     def test_missing_clone_is_made_from_mirror_then_pointed_at_github(self):
         clone = os.path.join(self.cache, "voiceLog.git")
         self.assertFalse(os.path.isdir(clone))
-        _, run = self.go()
+        mirrors = os.path.join(self.root, "mirrors")
+        os.makedirs(os.path.join(mirrors, "voiceLog.git"))
+        with mock.patch.object(rp, "MIRRORS", mirrors):
+            _, run = self.go()
         gits = [c[4:] for c in run.calls if c[:4] == OWNER_PREFIX and c[4] == "git"]
-        self.assertEqual(gits[0], ["git", "clone", "--bare", "/srv/vylo/mirrors/voiceLog.git", clone])
+        self.assertEqual(gits[0], ["git", "clone", "--bare", mirrors + "/voiceLog.git", clone])
         self.assertEqual(gits[1], ["git", "-C", clone, "remote", "set-url", "origin",
                                    "https://github.com/WeyeTech/voiceLog.git"])
+
+    def test_repo_without_a_mirror_is_cloned_from_github(self):
+        clone = os.path.join(self.cache, "voiceLog.git")
+        with mock.patch.object(rp, "MIRRORS", os.path.join(self.root, "no-mirrors")):
+            _, run = self.go()
+        gits = [c[4:] for c in run.calls if c[:4] == OWNER_PREFIX and c[4] == "git"]
+        self.assertEqual(gits[0], ["git", "clone", "--bare", "https://github.com/WeyeTech/voiceLog.git", clone])
 
     def test_existing_clone_is_not_recloned(self):
         os.makedirs(os.path.join(self.cache, "voiceLog.git"))

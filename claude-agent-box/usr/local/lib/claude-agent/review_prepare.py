@@ -154,7 +154,10 @@ def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutima
     cache_dir = cache_dir or "/home/%s/.cache/review-src" % owner
     clone = os.path.join(cache_dir, name + ".git")
     if not os.path.isdir(clone):
-        own(["git", "clone", "--bare", "%s/%s.git" % (MIRRORS, name), clone])
+        # seed from the box's mirror when it has one under the repo's name (fast), else from GitHub itself
+        mirror = "%s/%s.git" % (MIRRORS, name)
+        own(["git", "clone", "--bare", mirror if os.path.isdir(mirror) else "https://github.com/%s.git" % entry.repo,
+             clone])
         own(["git", "-C", clone, "remote", "set-url", "origin", "https://github.com/%s.git" % entry.repo])
     # the PR's own .gitattributes must not drop or rewrite files in the archive the reviewer reads
     own(["mkdir", "-p", os.path.join(clone, "info")])
