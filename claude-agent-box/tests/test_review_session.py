@@ -142,7 +142,7 @@ class TestReviewExec(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--output-format") + 1], "json")
         self.assertEqual(cmd[cmd.index("--append-system-prompt") + 1], "BE CAREFUL")
         self.assertEqual(cmd[cmd.index("--model") + 1], "opus")
-        self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "user")
+        self.assertNotIn("--setting-sources", cmd)   # it would drop the box's managed settings (guard, audit)
         self.assertIn("--strict-mcp-config", cmd)
         self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
 

@@ -38,8 +38,9 @@ def main():
               % (repo_pr, sha, run_dir, run_dir))
     cmd = ["claude", "-p", prompt, "--output-format", "json", "--max-turns", os.environ["REVIEW_MAX_TURNS"],
            "--append-system-prompt", rules,
-           # Only the review user's own settings: never the PR's .claude/ hooks or its .mcp.json servers.
-           "--setting-sources", "user", "--strict-mcp-config"]
+           # The PR's .claude/ and .mcp.json were moved out of the tree by prepare(), so no project config exists.
+           # No --setting-sources: it would also drop the box's managed settings (the guard and the audit hooks).
+           "--strict-mcp-config"]
     for flag, var in (("--model", "REVIEW_MODEL"), ("--effort", "REVIEW_EFFORT")):
         if os.environ.get(var):
             cmd += [flag, os.environ[var]]
