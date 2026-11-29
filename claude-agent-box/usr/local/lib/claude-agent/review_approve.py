@@ -94,7 +94,7 @@ class Offers:
             return "#%d moved to %s, re-reviewing." % (n, live["head_sha"][:7])
         if self.now() - offer["offered_at"] > self.window_s:
             self._drop(key)
-            self._requeue(queue, repo, n, live)
+            self._requeue(queue, repo, n, live, force=True)
             return "The review of #%d is older than %d hours; re-reviewing it." % (n, self.window_s // 3600)
 
         if offer["blockers"] and not offer.get("confirm_pending"):
@@ -117,5 +117,9 @@ class Offers:
         self._drop(key)
         return "#%d approved at %s." % (n, sha7)
 
-    def _requeue(self, queue, repo, n, live):
-        queue.offer(Entry(repo, n, live["head_sha"], "rereview", live["size"], pushed_at=self.now()))
+    def _requeue(self, queue, repo, n, live, force=False):
+        entry = Entry(repo, n, live["head_sha"], "rereview", live["size"], pushed_at=self.now())
+        if force:  # same head as the review that went stale: it is already `done`, so the queue must be told
+            queue.offer(entry, force=True)
+        else:
+            queue.offer(entry)

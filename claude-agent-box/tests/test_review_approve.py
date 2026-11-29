@@ -43,7 +43,8 @@ class FakeQueue:
     def __init__(self):
         self.offered = []
 
-    def offer(self, entry):
+    def offer(self, entry, force=False):
+        entry.forced = force
         self.offered.append(entry)
         return "added"
 
@@ -89,6 +90,19 @@ class T(unittest.TestCase):
         self.assertEqual(self.gh.posted, [])
         self.assertEqual(self.q.offered[0].sha, SHA)
         self.assertEqual(self.q.offered[0].source, "rereview")
+        self.assertTrue(self.q.offered[0].forced)
+
+    def test_stale_offer_really_queues_in_a_real_queue(self):
+        import review_queue as rq
+        q = rq.Queue(os.path.join(self.tmp.name, "queue.json"), now=lambda: self.t)
+        q.offer(rq.Entry(REPO, 5, SHA, "github", 7))
+        q.mark(REPO, 5, SHA, "running"); q.mark(REPO, 5, SHA, "done")
+        self.o.offer(REPO, 5, SHA, [])
+        self.t += 259200 + 1
+        self.assertEqual(self.o.handle("approve 5", self.gh, q),
+                         "The review of #5 is older than 72 hours; re-reviewing it.")
+        queued = [e for e in q.entries() if e.status == "queued"]
+        self.assertEqual([(e.pr, e.sha, e.source) for e in queued], [(5, SHA, "rereview")])
 
     def test_exactly_72h_still_counts(self):
         self.o.offer(REPO, 5, SHA, [])

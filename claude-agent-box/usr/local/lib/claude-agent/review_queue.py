@@ -65,12 +65,13 @@ class Queue:
         return self._load()
 
     # ------------------------------------------------------------------ changes
-    def offer(self, entry):
+    def offer(self, entry, force=False):
         """"added", "duplicate" (this head is already queued, running or reviewed) or "replaced" (a new head for a
-        PR that was queued or running: the old entry is cancelled)."""
+        PR that was queued or running: the old entry is cancelled). force=True lets a head that was already
+        reviewed (done) be queued again; a queued or running one is still a duplicate."""
         entries = self._load()
         same = [e for e in entries if (e.repo, e.pr) == (entry.repo, entry.pr)]
-        if any(e.sha == entry.sha and e.status in ACTIVE + ("done",) for e in same):
+        if any(e.sha == entry.sha and e.status in (ACTIVE if force else ACTIVE + ("done",)) for e in same):
             return "duplicate"
         entry.status = "queued"
         if entry.queued_at is None:

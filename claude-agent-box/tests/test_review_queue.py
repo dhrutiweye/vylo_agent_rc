@@ -18,6 +18,26 @@ def entry(pr=1, sha="a", source="push", size=10, **kw):
     return rq.Entry(repo="WeyeTech/voiceLog", pr=pr, sha=sha, source=source, size=size, **kw)
 
 
+class TestForce(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.q = rq.Queue(os.path.join(self.tmp.name, "queue.json"), now=lambda: NOW)
+
+    def test_force_readds_a_done_sha(self):
+        self.q.offer(entry(sha="a")); self.q.mark("WeyeTech/voiceLog", 1, "a", "running")
+        self.q.mark("WeyeTech/voiceLog", 1, "a", "done")
+        self.assertEqual(self.q.offer(entry(sha="a")), "duplicate")
+        self.assertEqual(self.q.offer(entry(sha="a"), force=True), "added")
+        self.assertEqual([e.status for e in self.q.entries()], ["done", "queued"])
+
+    def test_force_does_not_duplicate_queued_or_running(self):
+        self.q.offer(entry(sha="a"))
+        self.assertEqual(self.q.offer(entry(sha="a"), force=True), "duplicate")
+        self.q.mark("WeyeTech/voiceLog", 1, "a", "running")
+        self.assertEqual(self.q.offer(entry(sha="a"), force=True), "duplicate")
+        self.assertEqual(len(self.q.entries()), 1)
+
+
 class TestQueue(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
