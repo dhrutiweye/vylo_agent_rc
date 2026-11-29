@@ -39,6 +39,15 @@ if [ ! -f "$LOG" ]; then install -m 600 /dev/null "$LOG"; chown "$REVIEW:$REVIEW
 install -d -m 711 "$X/var/lib/claude-review" "$STATE" "$STATE/runs"
 install -d -m 700 "$STATE/inbox"
 
+# An org-plan account makes Claude skip /etc/claude-code/managed-settings.json, guard and audit hooks included; the
+# box's own tool writes the same rules into the review user's settings, root-owned and immutable (as for colleagues).
+LOCK=$X/usr/local/bin/lock-box-rules
+if [ -x "$LOCK" ]; then
+  "$LOCK" "$REVIEW" || echo "warning: could not lock the box rules for $REVIEW; run: sudo lock-box-rules $REVIEW" >&2
+else
+  echo "warning: lock-box-rules is not installed; run install-box.sh, then: sudo lock-box-rules $REVIEW" >&2
+fi
+
 HAVE_CLAUDE=0; [ -x "$HOME_DIR/.local/bin/claude" ] || [ -x /usr/local/bin/claude ] && HAVE_CLAUDE=1 || true
 echo "Review user $REVIEW is ready (no password, not in the docker group)."
 [ "$HAVE_CLAUDE" = 1 ] || echo "Next: install Claude Code for $REVIEW:  sudo runuser -u $REVIEW -- env HOME=/home/$REVIEW sh -c 'curl -fsSL https://claude.ai/install.sh | bash'"

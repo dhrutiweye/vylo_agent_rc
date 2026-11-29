@@ -10,6 +10,8 @@ export REVIEW_ADMIN_ROOT=$T/root REVIEW_SKIP_ROOT_CHECK=1 REVIEW_LIB=$R/usr/loca
 export REVIEW_TEST_PATH=$T/bin:$PATH   # the scripts clear the environment and use a fixed PATH; tests may only swap in the stubs
 mkdir -p "$T/bin" "$T/root/usr/local/share/claude-agent" "$T/root/home"
 cp -R "$R/usr/local/share/claude-agent/review" "$T/root/usr/local/share/claude-agent/review"
+mkdir -p "$T/root/usr/local/bin"
+printf '#!/bin/sh\necho "lock-box-rules $*" >>"$STUB_LOG"\n' >"$T/root/usr/local/bin/lock-box-rules"; chmod 755 "$T/root/usr/local/bin/lock-box-rules"
 
 # stubs: users known to exist are listed in $T/users
 cat >"$T/bin/id" <<'S'
@@ -73,6 +75,7 @@ L=$T/root/var/log/claude-agent/dhrutiman-review.jsonl
 S0=$T/root/var/lib/claude-review/dhrutiman
 [ "$(mode "$S0")" = 711 ] && [ "$(mode "$S0/runs")" = 711 ] && [ "$(mode "$S0/inbox")" = 700 ]; ok $? "runner state: 711, runs 711, inbox 700"
 [[ $out == *set-review-token.sh* && $out == *claude-review-runner* ]]; ok $? "prints the next steps"
+grep -q "^lock-box-rules dhrutiman-review$" "$STUB_LOG"; ok $? "box rules locked into the review user's settings (org plans skip /etc managed settings)"
 mkdir -p "$H/.local/bin"; cp "$T/planted"/* "$H/.local/bin/"; : >"$STUB_LOG"
 bash "$A" dhrutiman >/dev/null 2>&1; ok $? "second run succeeds"
 ! grep -q useradd "$STUB_LOG"; ok $? "second run: no new user"
