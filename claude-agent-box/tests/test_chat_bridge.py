@@ -58,6 +58,13 @@ class FakeHost:
         self.launch_ok = True            # launch_run's answer
         self.inbox, self.inbox_writes = {}, []   # the asker's inbox: (user, ask id) -> body; the waiter pops to read
         self.inbox_fail = False
+        self.review_inbox_ok = True      # write_review_inbox's answer
+
+    def write_review_inbox(self, cfg, msg):
+        self.calls.append(("review_inbox", msg)); return self.review_inbox_ok
+
+    def review_msgs(self):
+        return [c[1] for c in self.calls if c[0] == "review_inbox"]
 
     def launch_run(self, user, ref, request):
         self.calls.append(("launch", user, ref, request)); return self.launch_ok
@@ -2609,6 +2616,149 @@ class TestDirectMessages(AskBase):
         self.assertEqual([c for c in self.host.calls if c[0] == "remove_inbox"], [])
         self.clock[0] += 121; self.b.check_asks()
         self.assertEqual(self.sent_to(DM4).count((DM4, "Yogesh: Yes, 4pm")), 1)
+
+
+REVIEW_CFG = {"REVIEW_OWNER": "ravi", "REVIEW_OWNER_NAME": "Ravi", "REVIEW_STATE_DIR": "/nonexistent-review",
+              "REVIEW_REPOS": ["WeyeTech/voiceLog"]}
+RQ_OK = 'Your agent wants to ask Ravi\'s agent to review %s#%d. Reply "yes" to send.'
+
+
+class TestReview(AskBase):
+    """The owner's "approve N" and a colleague's request-review reach the review runner's inbox."""
+    def setUp(self):
+        super().setUp()
+        self.b.review_cfg = dict(REVIEW_CFG)
+
+    def review(self, user="asha", to="ravi", repo="WeyeTech/voiceLog", pr=749):
+        self.host.outbox.setdefault(user, []).append({"kind": "review", "to": to, "repo": repo, "pr": pr, "text": "review", "ts": None})
+        self.b.check_outbox()
+
+    def test_owner_approve_749_goes_to_runner_inbox_not_route(self):
+        self.say("approve 749", who="ravi")
+        self.assertEqual(self.host.review_msgs(), [{"kind": "approve", "text": "approve 749"}])
+        self.assertEqual(self.chat.sent[-1], (DM2, "Got it, checking #749\u2026"))
+        self.assertEqual(self.host.launches(), [])
+        self.assertEqual(self.state().tasks("ravi"), [])
+
+    def test_owner_approve_inside_a_task_thread_still_goes_to_runner_inbox(self):
+        ref, thread = self.chat_task("ravi")
+        self.say("Approve WeyeTech/voiceLog#749", who="ravi", thread=thread)
+        self.assertEqual(self.host.review_msgs(), [{"kind": "approve", "text": "Approve WeyeTech/voiceLog#749"}])
+        self.assertEqual(len(self.host.launches()), 1)                       # only the task's own first run
+
+    def test_colleague_typing_approve_749_routes_normally(self):
+        self.say("approve 749", who="asha")
+        self.assertEqual(self.host.review_msgs(), [])
+        self.assertEqual(len(self.host.launches()), 1)                       # a new task, as before
+
+    def test_owner_yes_749_goes_to_runner_inbox(self):
+        self.say("yes 749", who="ravi")
+        self.assertEqual(self.host.review_msgs(), [{"kind": "approve", "text": "yes 749"}])
+
+    def test_owner_bare_yes_still_reaches_candidates(self):
+        self.ask(user="ravi", to="asha")
+        self.say("yes", who="ravi")
+        self.assertEqual(self.host.review_msgs(), [])
+        self.assertEqual([c[2] for c in self.host.launches()], [A1])         # answered the approval
+
+    def test_owner_approve_when_inbox_write_fails(self):
+        self.host.review_inbox_ok = False
+        self.say("approve 749", who="ravi")
+        self.assertEqual(self.chat.sent[-1], (DM2, "Could not reach the review runner; try again."))
+        self.assertEqual(self.host.launches(), [])
+
+    def test_review_feature_off_when_config_missing(self):
+        self.b.review_cfg = None
+        self.say("approve 749", who="ravi")
+        self.assertEqual(self.host.review_msgs(), [])
+        self.assertEqual(len(self.host.launches()), 1)
+        self.review()
+        self.assertIn("not set up", self.chat.sent[-1][1])
+        self.assertEqual(self.chat.sent[-1][0], DM1)
+
+    def test_review_outbox_kind_prompts_requester_and_on_yes_writes_runner_inbox(self):
+        self.review()
+        self.assertEqual(self.chat.sent[-1], (DM1, RQ_OK % ("WeyeTech/voiceLog", 749)))
+        self.assertEqual(self.host.review_msgs(), [])                        # nothing sent before the yes
+        ask = [a for a in self.state().asks() if a["from"] == "asha"][-1]
+        self.assertEqual(ask["status"], "awaiting_ok")
+        self.say("yes", thread=ask["approval_thread"])
+        self.assertEqual(self.host.review_msgs(), [{"kind": "review", "repo": "WeyeTech/voiceLog", "pr": 749, "from": "asha"}])
+        self.assertEqual(self.chat.sent[-1], (DM1, "Sent to Ravi's agent."))
+        self.assertEqual(self.host.launches(), [])                           # no answer run for Ravi
+        self.assertEqual(self.sent_to(DM2), [])
+        self.assertEqual(self.host.inbox, {})
+        self.say("yes", thread=ask["approval_thread"])                       # a second yes sends nothing more
+        self.assertEqual(len(self.host.review_msgs()), 1)
+
+    def test_review_request_no_sends_nothing(self):
+        self.review()
+        ask = [a for a in self.state().asks()][-1]
+        self.say("no", thread=ask["approval_thread"])
+        self.assertEqual(self.host.review_msgs(), [])
+        self.assertEqual(self.chat.sent[-1], (DM1, "Not sent."))
+        self.assertEqual(self.host.inbox, {})
+
+    def test_review_request_to_non_owner_is_refused(self):
+        self.add_person("mira", "mira", DM3)
+        self.review(to="mira")
+        self.assertEqual(self.chat.sent[-1], (DM1, "mira has no review agent on the box."))
+        self.assertEqual(self.state().asks(), [])
+        self.review(to="nobody")
+        self.assertEqual(self.chat.sent[-1], (DM1, "nobody has no review agent on the box."))
+
+    def test_review_request_by_the_owner_is_refused(self):
+        self.review(user="ravi", to="ravi")
+        self.assertEqual(self.chat.sent[-1], (DM2, "That's your own agent; just ask it in chat."))
+        self.assertEqual(self.state().asks(), [])
+
+    def test_review_request_for_uncovered_repo_is_refused(self):
+        self.review(repo="WeyeTech/other")
+        self.assertEqual(self.chat.sent[-1], (DM1, "Ravi's agent reviews only: WeyeTech/voiceLog."))
+        self.assertEqual(self.state().asks(), [])
+
+    def test_review_request_counts_against_the_daily_ask_limit(self):
+        self.cfg.asks_per_day = 1
+        self.review(pr=1)
+        self.review(pr=2)
+        self.assertIn("daily limit", self.chat.sent[-1][1])
+        self.assertEqual(len(self.state().asks()), 1)
+
+    def test_review_request_expires_like_an_ask(self):
+        self.review()
+        self.clock[0] += 7200 + 1
+        self.b.check_asks()
+        self.assertIn("expired", self.chat.sent[-1][1])
+        self.assertEqual(self.host.review_msgs(), [])
+        self.assertEqual(self.host.inbox, {})
+        ask = self.state().asks()[-1]
+        self.say("yes", thread=ask["approval_thread"])
+        self.assertEqual(self.host.review_msgs(), [])
+
+    def test_review_inbox_write_failure_is_told_to_the_requester(self):
+        self.review()
+        ask = self.state().asks()[-1]
+        self.host.review_inbox_ok = False
+        self.say("yes", thread=ask["approval_thread"])
+        self.assertEqual(self.chat.sent[-1], (DM1, "Could not reach the review runner; try again."))
+
+
+class TestSystemHostReviewInbox(unittest.TestCase):
+    def test_writes_a_private_json_file_into_the_owners_inbox(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = dict(REVIEW_CFG, REVIEW_STATE_DIR=d)
+            self.assertTrue(cb.SystemHost().write_review_inbox(cfg, {"kind": "approve", "text": "approve 7"}))
+            box = os.path.join(d, "ravi", "inbox")
+            [name] = os.listdir(box)
+            self.assertRegex(name, r"^\d+-[0-9a-f]{8}\.json$")
+            self.assertEqual(oct(os.stat(os.path.join(box, name)).st_mode & 0o777), "0o600")
+            with open(os.path.join(box, name)) as f:
+                self.assertEqual(json.load(f), {"kind": "approve", "text": "approve 7"})
+
+    def test_an_unwritable_inbox_returns_false(self):
+        with tempfile.NamedTemporaryFile() as f:
+            with self.assertLogs("chat_bridge", "WARNING"):
+                self.assertFalse(cb.SystemHost().write_review_inbox(dict(REVIEW_CFG, REVIEW_STATE_DIR=f.name), {"kind": "approve"}))
 
 
 class TestSystemHostInbox(unittest.TestCase):

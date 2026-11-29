@@ -12,6 +12,8 @@ symlink or hard link cannot make root read (and post) somebody else's file.
 Message files (all in ~/.claude/outbox, written by the colleague, read by root):
   {"v": 1, "to": "self", "source": "agent" | "job:<name>", "text": "...", "ts": <epoch>}     note to its own user
   {"v": 1, "kind": "ask", "to": "<colleague>", "ask": "a<10 hex>", "text": "...", "ts": ...}  question for a colleague
+  {"v": 1, "kind": "review", "to": "<owner>", "repo": "owner/name", "pr": <n>, "text": "review ...", "ts": ...}
+                                                                                       review request for a colleague's agent
   {"v": 1, "kind": "result", "ref": "t|a|d<id>", "status": ok|needs_you|failed|answer|cannot, "text", "ts"}
 A plain message addressed to anyone but "self" is dropped; asks go through the bridge's approval flow.
 Files root writes into a colleague's home, with the same no-symlink, owner-checked steps (write_user_file):
@@ -35,6 +37,7 @@ TO_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 REF_RE = re.compile(r"^(t|a|d)[0-9a-z]{1,16}$")
 ASK_ID_RE = re.compile(r"^a[0-9a-f]{10}$")
 TASK_REF_RE = re.compile(r"^t[0-9]{1,15}$")       # a Chat task an ask came from (ask-colleague --no-wait)
+REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$", re.ASCII)   # owner/name of a GitHub repo (request-review)
 STATUSES = ("ok", "needs_you", "failed", "answer", "cannot")
 PLAIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SOURCE_RE = re.compile(r"^(agent|box|job:[a-z0-9][a-z0-9_-]{0,31})$")   # box: claude-agent-monitor, to the admin
@@ -93,6 +96,18 @@ def write_ask(home, to, text, max_pending=50, max_chars=MAX_CHARS, task=None):
         msg["task"] = task
     _drop(home, msg, max_pending)
     return ask
+
+
+def write_review(home, to, repo, pr, max_pending=50):
+    """Leave a request that colleague `to`'s review agent review pull request `repo`#`pr`. Raises ValueError."""
+    if not isinstance(to, str) or not TO_RE.match(to):
+        raise ValueError("bad colleague name %r" % (to,))
+    if not isinstance(repo, str) or not REPO_RE.match(repo):
+        raise ValueError("bad repo %r" % (repo,))
+    if isinstance(pr, bool) or not isinstance(pr, int) or pr < 1:
+        raise ValueError("bad pull request number %r" % (pr,))
+    return _drop(home, {"v": 1, "kind": "review", "to": to, "repo": repo, "pr": pr, "text": "review %s#%d" % (repo, pr),
+                        "ts": int(time.time())}, max_pending)
 
 
 def write_result(home, ref, status, text, max_pending=50, max_chars=MAX_CHARS):
@@ -291,7 +306,7 @@ def remove_user_file(home, uid, rel_dir, name):
 
 
 def take(home, uid, limit=20):
-    """Read, validate and delete up to `limit` waiting messages, oldest first. Returns [{"kind": "self"|"ask"|"result", ...}]: self has source/text/ts, ask has to/ask/text/ts (+ task when valid),
+    """Read, validate and delete up to `limit` waiting messages, oldest first. Returns [{"kind": "self"|"ask"|"review"|"result", ...}]: review has to/repo/pr/text/ts, self has source/text/ts, ask has to/ask/text/ts (+ task when valid),
     result has ref/status/text/ts.
     A file that is unsafe or malformed is deleted and skipped; a message addressed to anyone but the sender is dropped."""
     try:
@@ -327,6 +342,12 @@ def take(home, uid, limit=20):
                     if isinstance(task, str) and TASK_REF_RE.match(task):     # anything else: the field is dropped
                         item["task"] = task
                     out.append(item)
+                continue
+            if kind == "review":
+                to, repo, pr = m.get("to"), m.get("repo"), m.get("pr")
+                if (isinstance(to, str) and TO_RE.match(to)) and (isinstance(repo, str) and REPO_RE.match(repo)) \
+                        and isinstance(pr, int) and not isinstance(pr, bool) and pr >= 1:
+                    out.append({"kind": "review", "to": to, "repo": repo, "pr": pr, "text": text, "ts": ts})
                 continue
             if kind == "result":
                 ref, status = m.get("ref"), m.get("status")

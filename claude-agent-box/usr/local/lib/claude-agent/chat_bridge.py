@@ -138,6 +138,10 @@ TASK_LABELS_KEPT = 500        # first words of recent tasks, in memory only (sta
 INBOX_CHARS = 2000            # an answer in the asker's inbox: JSON-escaped non-ASCII must stay under read_inbox's 16 KB
 ASK_OK = 'To %s: "%s" \u2014 send? yes / no'           # an agent's question waits for its person's yes
 ASK_OK_CHARS = 200
+REVIEW_OK = 'Your agent wants to ask %s\'s agent to review %s#%d. Reply "yes" to send.'
+REVIEW_COMMAND_RE = re.compile(r"^(?:approve|yes)\s+(?:[\w.-]+/[\w.-]+#)?(\d+)$", re.IGNORECASE | re.ASCII)
+REVIEW_NOT_SET_UP = "Dhrutiman's review agent is not set up."
+REVIEW_UNREACHABLE = "Could not reach the review runner; try again."
 ASK_SENT = "Sent to %s."
 ASK_NOT_SENT = "Not sent."
 ASK_EXPIRED = "Your question to %s expired (no yes within %s)."
@@ -176,6 +180,12 @@ def defuse_markers(text):
     """The text with every run of 3+ '<' or '>' cut to two, so nothing in it can open or close a <<<QUESTION ...
     QUESTION>>> quote. One pass is enough: a cut run never joins its neighbours into a new one."""
     return re.sub(r">{3,}", ">>", re.sub(r"<{3,}", "<<", text))
+
+
+def load_review_cfg():
+    """The review runner's settings, or None when /etc/claude-code/review-runner.env does not exist (the feature is off)."""
+    import review_config
+    return review_config.load() if os.path.exists(review_config.CONF_FILE) else None
 
 
 def shown(name):
@@ -394,8 +404,9 @@ def waiting_since(rows):
 
 # ------------------------------------------------------------------ the bridge
 class Bridge:
-    def __init__(self, cfg, store, chat, host, now=time.time, state=None):
+    def __init__(self, cfg, store, chat, host, now=time.time, state=None, review_cfg=load_review_cfg):
         self.cfg, self.store, self.chat, self.host, self.now = cfg, store, chat, host, now
+        self.review_cfg = review_cfg() if callable(review_cfg) else review_cfg   # None: no review runner on this box
         self.state = state if state is not None else ChatState(cfg.chat_state_file, now)
         self.run_lock = threading.Lock()   # handle_event and check_outbox (nudger thread) both start runs
         self.sent = {}                   # user -> deque of delivery times (the hourly doorbell limit)
@@ -483,6 +494,10 @@ class Bridge:
             self.pending.pop(user, None)
             self.clarify.pop(user, None)
             self.on_litellm_key(person, m["space"], text.strip())
+            return
+        if person["status"] == "active" and self._on_review_command(person, m["space"], text):
+            self.pending.pop(user, None)                    # before the thread lookup: the owner's approve is never a task reply
+            self.clarify.pop(user, None)
             return
         if person["status"] == "active" and m["thread"]:
             try:                                            # every DM has a thread: a state error must not stop the commands
@@ -1462,6 +1477,59 @@ class Bridge:
         self.state.update(ask_id, approval_thread=thread, asked_at=self.now())   # shown: a plain yes may answer it
         log.info("ask %s from %s to %s waits for approval", ask_id, user, target["linux_user"])
 
+    # ---- the PR review runner (review_runner.py, a separate service): the bridge only drops messages in its inbox
+    def _on_review_command(self, person, space, text):
+        """The review owner's "approve N" / "yes N" (a DM, by the time it gets here) goes to the runner's inbox. Anyone
+        else's, and the owner's bare yes, return False and route as usual."""
+        cfg = self.review_cfg
+        m = REVIEW_COMMAND_RE.match(text.strip())
+        if not cfg or not m or person["linux_user"] != cfg["REVIEW_OWNER"]:
+            return False
+        sent = self.host.write_review_inbox(cfg, {"kind": "approve", "text": text.strip()})
+        self._reply(space, "Got it, checking #%s\u2026" % m.group(1) if sent else REVIEW_UNREACHABLE)
+        return True
+
+    def _on_outbox_review(self, p, msg):
+        """A request from p's agent that the review owner's agent review msg["repo"]#msg["pr"]. It rides an ask that
+        waits for p's yes (kind: the ask's `review` field); the yes passes it on, nobody else is asked."""
+        user, name, repo, pr = p["linux_user"], msg["to"], msg["repo"], msg["pr"]
+        cfg = self.review_cfg
+
+        def tell(text):
+            try:
+                self._reply(p["chat_space"], text)
+            except Exception as e:                         # noqa: BLE001
+                log.warning("could not answer %s's review request: %s", user, e.__class__.__name__)
+        if not cfg:
+            return tell(REVIEW_NOT_SET_UP)
+        target = self.store.get(name)
+        if target is None or target.get("linux_user") != cfg["REVIEW_OWNER"]:
+            return tell("%s has no review agent on the box." % short_text(str(name), 40))
+        if target["linux_user"] == user:
+            return tell("That's your own agent; just ask it in chat.")
+        if repo not in cfg["REVIEW_REPOS"]:
+            return tell("%s's agent reviews only: %s." % (cfg["REVIEW_OWNER_NAME"], ", ".join(cfg["REVIEW_REPOS"])))
+        if self.state.count_today("ask_sent", user) >= self.cfg.asks_per_day:
+            return tell(ASKS_LIMIT % self.cfg.asks_per_day)
+        ask_id = "a" + uuid.uuid4().hex[:10]
+        self.state.new_ask(user, target["linux_user"], "review %s#%d" % (repo, pr), ask_id)
+        ask = self.state.update(ask_id, from_name=p["name"], to_name=target["name"], review={"repo": repo, "pr": pr})
+        self._audit_ask(ask, "requested", len(ask["text"]))
+        try:
+            thread = self.chat.send(p["chat_space"], REVIEW_OK % (cfg["REVIEW_OWNER_NAME"], repo, pr))
+        except Exception as e:                             # noqa: BLE001
+            log.warning("could not ask %s to approve review request %s: %s", user, ask_id, e.__class__.__name__)
+            self.state.close(ask_id)
+            return
+        self.state.update(ask_id, approval_thread=thread, asked_at=self.now())
+        log.info("review request %s from %s waits for approval", ask_id, user)
+
+    def _decide_review(self, ask, outcome):
+        """The requester said no, or the yes never came: nothing was sent and no agent waits, so it only closes."""
+        self.state.update(ask["ask"], status=outcome)
+        self._audit_ask(ask, outcome, len(ask["text"]))
+        self.state.close(ask["ask"])
+
     def _open_ask(self, ask_id, status):
         """The ask, read fresh, when it is open and in `status`; else None."""
         ask = self.state.get(ask_id)
@@ -1478,6 +1546,10 @@ class Bridge:
             if ask is None:                                # decided already (or a redelivery after a restart)
                 self._reply(space, ASK_DECIDED)
                 return
+            if low in NO_WORDS and ask.get("review"):
+                self._decide_review(ask, "declined")
+                self._reply(space, ASK_NOT_SENT)
+                return
             if low in NO_WORDS:
                 self.state.update(ask_id, status="declined")
                 self._audit_ask(ask, "declined", len(ask["text"]))
@@ -1486,6 +1558,15 @@ class Bridge:
                 return
             if low not in YES_WORDS:
                 self._reply(space, "Reply yes or no.")
+                return
+            if ask.get("review"):
+                review = ask["review"]
+                if not self.host.write_review_inbox(self.review_cfg, {"kind": "review", "repo": review["repo"],
+                                                                       "pr": review["pr"], "from": ask["from_name"]}):
+                    self._reply(space, REVIEW_UNREACHABLE)    # still awaiting_ok: a second yes tries again
+                    return
+                self._decide_review(ask, "approved")
+                self._reply(space, ASK_SENT % (shown(ask["to_name"]) + "'s agent"))
                 return
             self.state.update(ask_id, status="asking_agent")
             self._audit_ask(ask, "approved", len(ask["text"]))
@@ -1812,10 +1893,13 @@ class Bridge:
             ask = self._open_ask(ask_id, "awaiting_ok")
             if ask is None:
                 return False
-            self.state.update(ask_id, status="expired")
-            self._audit_ask(ask, "expired", len(ask["text"]))
             hours = self.cfg.ask_approval_seconds / 3600.0
-            self._deliver(ask, "expired", "%s did not approve it in time." % shown(ask["from_name"]))
+            if ask.get("review"):                          # no agent waits for a review request: nothing to deliver
+                self._decide_review(ask, "expired")
+            else:
+                self.state.update(ask_id, status="expired")
+                self._audit_ask(ask, "expired", len(ask["text"]))
+                self._deliver(ask, "expired", "%s did not approve it in time." % shown(ask["from_name"]))
         p = self._person_of(ask["from"])
         if p and p.get("chat_space"):
             try:
@@ -1911,6 +1995,9 @@ class Bridge:
                     continue
                 if kind == "ask":
                     self._on_outbox_ask(p, msg)
+                    continue
+                if kind == "review":
+                    self._on_outbox_review(p, msg)
                     continue
                 while window and self.now() - window[0] > 3600:
                     window.popleft()
@@ -2281,6 +2368,24 @@ class SystemHost:
     def agent_job(self, user, args):
         r = self._as(user, ["/usr/local/bin/agent-job"] + list(args))
         return r.returncode, (r.stdout + r.stderr)
+
+    def write_review_inbox(self, cfg, msg):
+        """Drop msg in the review runner's inbox, <REVIEW_STATE_DIR>/<REVIEW_OWNER>/inbox/ (root, 700), as a new 600 file
+        renamed into place so the runner never reads half a message. False (logged) on any error."""
+        box = os.path.join(cfg["REVIEW_STATE_DIR"], cfg["REVIEW_OWNER"], "inbox")
+        name = "%d-%s.json" % (time.time_ns(), uuid.uuid4().hex[:8])
+        tmp = os.path.join(box, ".tmp-" + name)
+        try:
+            os.makedirs(os.path.dirname(box), mode=0o711, exist_ok=True)
+            os.makedirs(box, mode=0o700, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(msg, f)
+            os.replace(tmp, os.path.join(box, name))
+            return True
+        except OSError as e:
+            log.warning("could not write the review runner's inbox: %s", e.__class__.__name__)
+            return False
 
     def launch_run(self, user, ref, request):
         """Write the request to ~/.claude/chat-requests/<ref>.json (owner-checked, no symlinks) and start
