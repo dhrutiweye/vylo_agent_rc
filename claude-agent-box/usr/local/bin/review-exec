@@ -1,0 +1,54 @@
+#!/usr/bin/python3 -I
+"""Run the headless PR review. Started by the review runner (root) via systemd-run as the review user; not run by hand.
+
+Reads the review user's own token from ~/.claude/review-token, runs one `claude -p` in $REVIEW_RUN_DIR/in/src with the
+unattended-mode rules appended, and prints Claude's JSON unchanged. The token goes only into Claude's environment,
+never into argv. Exit code is Claude's, or 124 on timeout. A missing token or rules file prints an is_error JSON and
+exits 0, so the runner classifies it like any other result.
+"""
+import json
+import os
+import subprocess
+import sys
+
+UNATTENDED = "/usr/local/share/claude-agent/review/UNATTENDED.md"
+
+
+def fail(text):
+    print(json.dumps({"type": "result", "is_error": True, "result": text}))
+    return 0
+
+
+def main():
+    home, run_dir = os.path.expanduser("~"), os.environ["REVIEW_RUN_DIR"]
+    try:
+        with open(os.path.join(home, ".claude", "review-token")) as f:
+            token = f.read().strip()
+    except OSError:
+        token = ""
+    if not token:
+        return fail("Not logged in · review token missing")
+    try:
+        with open(UNATTENDED) as f:
+            rules = f.read()
+    except OSError:
+        return fail("unattended mode file missing")
+    repo_pr, _, sha = os.environ["CLAUDE_AGENT_REVIEW"].partition("@")
+    prompt = ("Review PR %s at %s per the unattended mode. Inputs in %s/in, write %s/out/result.json"
+              % (repo_pr, sha, run_dir, run_dir))
+    cmd = ["claude", "-p", prompt, "--output-format", "json", "--max-turns", os.environ["REVIEW_MAX_TURNS"],
+           "--append-system-prompt", rules]
+    env = dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=token)
+    try:
+        r = subprocess.run(cmd, cwd=os.path.join(run_dir, "in", "src"), env=env, capture_output=True, text=True,
+                           timeout=max(60, int(os.environ["REVIEW_TIMEOUT_SECONDS"]) - 30))
+    except subprocess.TimeoutExpired:
+        return 124
+    except OSError as e:
+        return fail("could not start claude: %s" % e)
+    print((r.stdout or "").rstrip("\n"))
+    return r.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,60 @@
+"""The headless review session, seen from the runner (root): how it is started and how its outcome is read.
+
+launch_argv() builds the systemd-run command line that runs /usr/local/bin/review-exec as the review user in its own
+capped unit (same shape as claude-agent-jobs). classify() turns the exit code and Claude's JSON on stdout into
+"ok" | "signin" | "usage" | "failed" | "timeout". Stdlib only.
+"""
+import json
+import time
+
+UNIT_PREFIX = "claude-review-"
+SIGNIN_TEXT = ("not logged in", "login expired", "oauth token revoked", "failed to authenticate", "invalid api key",
+               "oauth access token is invalid")
+USAGE_TEXT = ("session limit", "usage limit", "hit your", "request rejected (429)", "temporarily limiting", "rate limit")
+
+
+def launch_argv(run_dir, entry, limits):
+    """`limits` is the runner config (REVIEW_USER, REVIEW_MEMORY_MAX, REVIEW_RUN_TIMEOUT_SECONDS, REVIEW_MAX_TURNS).
+    --pipe forwards the unit's stdio, so Claude's JSON reaches the runner's stdout."""
+    user = limits["REVIEW_USER"]
+    home = "/home/" + user
+    timeout = int(limits["REVIEW_RUN_TIMEOUT_SECONDS"])
+    unit = "%s%s.%d.%d" % (UNIT_PREFIX, user, entry.pr, int(time.time()))
+    env = ["HOME=" + home, "USER=" + user, "TERM=dumb", "PATH=%s/.local/bin:/usr/local/bin:/usr/bin:/bin" % home,
+           "CLAUDE_AGENT_REVIEW=%s#%d@%s" % (entry.repo, entry.pr, entry.sha), "REVIEW_RUN_DIR=" + run_dir,
+           "REVIEW_MAX_TURNS=%d" % int(limits["REVIEW_MAX_TURNS"]), "REVIEW_TIMEOUT_SECONDS=%d" % timeout]
+    cmd = ["systemd-run", "--wait", "--collect", "--quiet", "--pipe", "--unit", unit, "--uid", user, "--gid", user,
+           "--slice", "claudeagents.slice", "--working-directory", run_dir + "/in/src",
+           "-p", "MemoryMax=" + str(limits["REVIEW_MEMORY_MAX"]), "-p", "RuntimeMaxSec=%d" % (timeout + 60),
+           "-p", "Nice=10", "-p", "IOWeight=50"]
+    for e in env:
+        cmd += ["--setenv", e]
+    return cmd + ["/usr/local/bin/review-exec"]
+
+
+def _parse(stdout):
+    """The result object: the last line of stdout that is a JSON object, else None."""
+    for line in reversed((stdout or "").strip().splitlines()):
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
+def classify(rc, stdout):
+    if rc == 124:
+        return "timeout"
+    obj = _parse(stdout)
+    if obj is None:
+        return "failed"
+    if not obj.get("is_error"):
+        return "ok"
+    status, text = obj.get("api_error_status"), str(obj.get("result") or "").lower()
+    if status in (401, 403) or any(s in text for s in SIGNIN_TEXT):
+        return "signin"
+    if status == 429 or any(s in text for s in USAGE_TEXT):
+        return "usage"
+    return "failed"
