@@ -27,7 +27,7 @@ class Fake:
         self.calls = []
         self.body_seen = None
 
-    def __call__(self, argv):
+    def __call__(self, argv, stdin=None):
         self.calls.append(list(argv))
         joined = " ".join(argv)
         for key, out in self.answers.items():
@@ -40,14 +40,8 @@ class GitHubTests(unittest.TestCase):
     def test_post_review_pins_commit_and_never_puts_body_on_argv(self):
         seen = {}
 
-        def run(argv):
-            seen["argv"] = list(argv)
-            arg = [a for a in argv if a.startswith("body=@")][0]
-            path = arg[len("body=@"):]
-            seen["path"] = path
-            seen["mode"] = os.stat(path).st_mode & 0o777
-            with open(path) as f:
-                seen["content"] = f.read()
+        def run(argv, stdin=None):
+            seen["argv"], seen["stdin"] = list(argv), stdin
             return 0, "{}"
 
         secret = "SECRET REVIEW TEXT"
@@ -55,23 +49,17 @@ class GitHubTests(unittest.TestCase):
         argv = seen["argv"]
         self.assertIn("commit_id=abc123", argv)
         self.assertIn("event=REQUEST_CHANGES", argv)
+        self.assertIn("body=@-", argv)
         self.assertNotIn(secret, " ".join(argv))
         self.assertIn("repos/%s/pulls/779/reviews" % REPO, argv)
-        self.assertEqual(seen["content"], secret)
-        self.assertEqual(seen["mode"], 0o600)
-        self.assertFalse(os.path.exists(seen["path"]), "temp body file must be deleted")
+        self.assertEqual(seen["stdin"], secret)
 
-    def test_post_review_deletes_file_on_error_and_rejects_bad_event(self):
-        seen = {}
-
-        def run(argv):
-            seen["path"] = [a for a in argv if a.startswith("body=@")][0][6:]
-            return 1, "boom"
-        with self.assertRaises(rg.GitHubError):
-            rg.GitHub(run, OWNER).post_review(REPO, 1, "s", "COMMENT", "b")
-        self.assertFalse(os.path.exists(seen["path"]))
+    def test_post_review_rejects_bad_event_and_error_raises(self):
+        gh = rg.GitHub(lambda argv, stdin=None: (1, "boom"), OWNER)
         with self.assertRaises(ValueError):
-            rg.GitHub(run, OWNER).post_review(REPO, 1, "s", "DISMISS", "b")
+            gh.post_review(REPO, 1, "s", "DISMISS", "b")
+        with self.assertRaises(rg.GitHubError):
+            gh.post_review(REPO, 1, "s", "COMMENT", "b")
 
     def test_requested_filters_drafts_own_prs_and_non_master(self):
         fake = Fake({

@@ -1,11 +1,9 @@
 """GitHub calls for the PR review runner, all through `gh api` (REST, JSON out). Stdlib only.
 
-`run(argv) -> (rc, stdout)` runs a command as the owner; in production it adds `runuser -u dhrutiman --`, so this
+`run(argv, stdin=None) -> (rc, stdout)` (stdin: str or None; passed only when there is one) runs a command as the owner; in production it adds `runuser -u dhrutiman --`, so this
 module never does. A non-zero rc raises GitHubError naming the command's first words, never its output.
 """
 import json
-import os
-import tempfile
 
 EVENTS = ("COMMENT", "REQUEST_CHANGES", "APPROVE")
 
@@ -31,8 +29,8 @@ class GitHub:
         self._run = run
         self.owner = owner_login
 
-    def _call(self, argv):
-        rc, out = self._run(argv)
+    def _call(self, argv, stdin=None):
+        rc, out = self._run(argv) if stdin is None else self._run(argv, stdin=stdin)
         if rc != 0:
             raise GitHubError("command failed (rc=%s): %s" % (rc, " ".join(argv[:3])))
         return out
@@ -74,15 +72,5 @@ class GitHub:
     def post_review(self, repo, n, sha, event, body):
         if event not in EVENTS:
             raise ValueError("event must be one of %s" % (EVENTS,))
-        fd, path = tempfile.mkstemp(prefix="review-body-")
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(body)
-            self._call(["gh", "api", "-X", "POST", "repos/%s/pulls/%d/reviews" % (repo, n),
-                        "-f", "commit_id=%s" % sha, "-f", "event=%s" % event, "-F", "body=@%s" % path])
-        finally:
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
+        self._call(["gh", "api", "-X", "POST", "repos/%s/pulls/%d/reviews" % (repo, n),
+                    "-f", "commit_id=%s" % sha, "-f", "event=%s" % event, "-F", "body=@-"], stdin=body)
