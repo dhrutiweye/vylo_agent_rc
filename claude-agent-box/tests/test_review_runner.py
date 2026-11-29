@@ -572,6 +572,24 @@ class TestUnitsAndInbox(unittest.TestCase):
 
 
 class TestFailures(Base):
+    def test_every_failed_attempt_is_logged_with_its_reason(self):
+        self.want(1)
+
+        def no_result(entry, gh, jira, run, root, owner, review_user, **kw):
+            d = os.path.join(root, "r-%d" % entry.pr)
+            os.makedirs(os.path.join(d, "out"), exist_ok=True)
+            return d
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, logging.CRITICAL)
+        with mock.patch.object(review_prepare, "prepare", no_result):
+            with self.assertLogs("claude-review-runner", level="WARNING") as cm:
+                self.runner.tick(); self.finish(); self.runner.tick()
+                self.finish(i=-1); self.runner.tick()
+        lines = [r.getMessage() for r in cm.records if "attempt" in r.getMessage()]
+        self.assertEqual(len(lines), 2)
+        self.assertIn("#1 attempt 1 failed (retrying): bad result.json", lines[0])
+        self.assertIn("#1 attempt 2 failed (giving up): bad result.json", lines[1])
+
     def test_bad_result_retried_once_then_reported(self):
         self.want(1)
         self.fake_prepare_orig = self.fake_prepare

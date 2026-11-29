@@ -418,7 +418,10 @@ class Runner:
         if live is None:  # already ended some other way: nothing to retry or report
             return
         attempts = live.attempts
-        if attempts < MAX_ATTEMPTS:
+        retry = attempts < MAX_ATTEMPTS
+        log.warning("review of #%d attempt %d failed (%s): %s", entry.pr, attempts,
+                    "retrying" if retry else "giving up", reason)
+        if retry:
             self.queue.mark(entry.repo, entry.pr, entry.sha, "queued")
             return
         self.queue.mark(entry.repo, entry.pr, entry.sha, "failed")
