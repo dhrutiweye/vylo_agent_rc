@@ -330,21 +330,27 @@ Measured on the box on 29 Nov 2026 at 08:32 IST (4 vCPU, 15.4 GB RAM, 2 GB swap,
 | Memory available to a review | 10.3 GB | about 4.7 GB (15.4 − 9.7 − about 1 for the system, Docker and the bridge) |
 | CPU load average | 0.1 | — |
 
-One review is estimated (not measured) at about 6.5 GB at its peak:
-- the core stack: Mongo, Postgres, Redis and Kafka at about 1.5 GB, plus web, admin, heimdall and a baseline web
-  at about 0.8 GB each;
-- the review session itself.
+One review was measured on the box on 29 Nov 2026 (Plan 2, Task 0 and Task 4):
+- the core stack idles at about **1.8 GB**: web, admin and heimdall at about 450 MB each with
+  `JVM_OPTIONS=-Xms128m -Xmx768m`, Kafka about 310 MB, Mongo about 75 MB, Postgres and Redis under 50 MB;
+- its hard caps add up to about 5.5 GB (each JVM 1 GB, Mongo and Kafka 1 GB, Postgres and Redis 256 MB), and the
+  review session is held to `MemoryMax=2G`;
+- the PR build runs in `maven:3.9-eclipse-temurin-21`, capped at 2 CPUs and 3 GB, and does not overlap the
+  stack's peak. Cold build: about 200 s. Stack start to healthy: about 183 s.
 
-Building the PR's images uses all 4 vCPUs for several minutes. CI's `make verify` alone takes about 7 minutes.
+So the runner's memory gate is **6 GB available** (not the 8 GB first planned) plus 10 GB free disk.
+
+A full review with the stack (the #779 test run) took **625 s, 46 turns, about $3.6**. A reading-only review takes
+about 6 minutes.
 
 - **Concurrency: 1.**
   - One review fits at normal load. At the agents' peak, one does not fit, so the memory gate holds it back.
-  - Two never fit: about 13 GB against about 10 GB at best. On 4 vCPUs, two builds at once would also stall
+  - Two never fit at their caps: about 15 GB (two stacks at 5.5 GB, two sessions at 2 GB) against about 10 GB at best. On 4 vCPUs, two builds at once would also stall
     every colleague's agent.
-- **Throughput:** one run takes about 30–60 minutes unattended (estimate: build, stack, probes, writing). That
-  gives **about 24–48 reviews a day** if the queue never empties. Real throughput is lower when the memory gate
+- **Throughput:** one stack run takes about 10–15 minutes (measured: 625 s for #779), so **about 100 reviews a
+  day** if the queue never empties. Real throughput is lower when the memory gate
   waits.
-- **Demand:** about 1.6 new PRs a day plus re-reviews, so roughly 3–5 runs a day. That is about 10–20% of the
+- **Demand:** about 1.6 new PRs a day plus re-reviews, so roughly 3–5 runs a day. That is under 5% of the
   box's capacity.
 - **What raises the ceiling:**
   - running reading-only reviews (D8) without a stack, which use little memory, beside a stack review;
