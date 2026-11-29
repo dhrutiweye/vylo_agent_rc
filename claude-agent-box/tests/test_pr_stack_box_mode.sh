@@ -58,7 +58,7 @@ defrun() {  # default-mode run: log argv and cwd of every external call
 }
 boxrun() {  # box-mode run in a clean scratch dir; docker calls log their cwd too
   : >"$STUB_LOG"
-  ( cd "$T/vl" && PR_STACK_PROJECT=prreview WORK="$T/bwork" HOME="$T/bhome" DEV_ENV="$HARN" MIN_FREE_GB=0 \
+  ( cd "$T/vl" && PR_STACK_PROJECT=prreview PR_REVIEW_WORK="$T/bhome/work" HOME="$T/bhome" DEV_ENV="$HARN" MIN_FREE_GB=0 \
       bash "$SK/pr-stack.sh" "$@" >"$T/bout.txt" 2>&1 ); echo "rc=$?" >>"$T/bout.txt"
 }
 
@@ -80,20 +80,23 @@ echo "docker $*" >>"$STUB_LOG"
 exit 0
 S
 
+sums() { (cd "$HARN" && find . -type f | sort | while read -r f; do cksum "$f"; done); }
+BEFORE=$(sums)
+
 echo "== box mode: up-dir"
 mkdir -p "$T/src/web"; echo x >"$T/src/pom.xml"
 boxrun up-dir "$T/src" t1
 tail -1 "$T/bout.txt" | grep -qx 'rc=0'; ok $? "up-dir exits 0 on the stubs"
 ! grep -qE '^(git|mvn) ' "$STUB_LOG"; ok $? "up_dir_never_calls_git_fetch (no git, no host mvn)"
-[ -f "$T/bwork/build-t1/pom.xml" ]; ok $? "up-dir builds from a copy at \$WORK/build-<tag>"
-grep -qF "docker run --rm --cpus 2 --memory 3g -v $T/bwork/build-t1:/src -v prreview-m2:/root/.m2 -w /src maven:3.9-eclipse-temurin-21 mvn -q -B -pl web,admin,heimdall -am -DskipTests package" "$STUB_LOG"; ok $? "maven runs in a capped container with the prreview-m2 volume"
+[ -f "$T/bhome/work/build-t1/pom.xml" ]; ok $? "up-dir builds from a copy at \$WORK/build-<tag>"
+grep -qF "docker run --rm --cpus 2 --memory 3g -v $T/bhome/work/build-t1:/src -v prreview-m2:/root/.m2 -w /src maven:3.9-eclipse-temurin-21 mvn -q -B -pl web,admin,heimdall -am -DskipTests package" "$STUB_LOG"; ok $? "maven runs in a capped container with the prreview-m2 volume"
 for m in web admin heimdall; do
   grep -qE "^docker build .*--build-arg MODULE=$m .*-t prreview-voicelog-$m:t1 " "$STUB_LOG"; ok $? "image prreview-voicelog-$m:t1"
 done
 C=$(grep '^docker compose' "$STUB_LOG"); n=$(echo "$C" | wc -l | tr -d " ")
 [ "$n" -ge 2 ]; ok $? "up-dir makes compose calls ($n)"
 [ "$(echo "$C" | grep -c -- '-p prreview ')" = "$n" ]; ok $? "every_compose_call_has_project_prreview"
-[ "$(echo "$C" | grep -c -- "--env-file $T/bwork/stack.env ")" = "$n" ]; ok $? "every compose call passes --env-file \$WORK/stack.env"
+[ "$(echo "$C" | grep -c -- "--env-file $T/bhome/work/stack.env ")" = "$n" ]; ok $? "every compose call passes --env-file \$WORK/stack.env"
 [ "$(echo "$C" | grep -c -- "-f $HARN/")" = "$n" ]; ok $? "every compose call uses the vendored harness path"
 echo "$C" | grep -q -- 'up -d.* postgres mongo redis kafka'; ok $? "infra: postgres mongo redis kafka only"
 echo "$C" | grep -q -- 'voicelog.dev.yml up -d --no-build'; ok $? "heimdall, web and admin come up from the built images"
@@ -102,15 +105,15 @@ grep -q 'prreview-mongo-1' "$STUB_LOG"; ok $? "mongo seed goes through prreview-
 grep -q 'network prreview-net' "$STUB_LOG"; ok $? "topics are created on prreview-net"
 for p in 28082/ums 28080/web 28081/admin; do grep -q "curl .*http://127.0.0.1:$p/actuator/health" "$STUB_LOG"; ok $? "health checked on 127.0.0.1:$p"; done
 ! grep -E 'mongo.*vylo-dev|vylo-dev-' "$STUB_LOG" | grep -q .; ok $? "no vylo-dev-* container is touched"
-grep -q '^CALENDAR_KEY=.\{40,\}' "$T/bwork/stack.env"; ok $? "stack.env holds a CALENDAR_KEY"
-grep -q '^PR_TAG=t1$' "$T/bwork/stack.env"; ok $? "stack.env holds PR_TAG"
-grep -q "^PR_FAKE_AWS=$T/bwork/fakeaws$" "$T/bwork/stack.env"; ok $? "stack.env holds PR_FAKE_AWS"
-k1=$(grep '^CALENDAR_KEY=' "$T/bwork/stack.env")
+grep -q '^CALENDAR_KEY=.\{40,\}' "$T/bhome/work/stack.env"; ok $? "stack.env holds a CALENDAR_KEY"
+grep -q '^PR_TAG=t1$' "$T/bhome/work/stack.env"; ok $? "stack.env holds PR_TAG"
+grep -q "^PR_FAKE_AWS=$T/bhome/work/fakeaws$" "$T/bhome/work/stack.env"; ok $? "stack.env holds PR_FAKE_AWS"
+k1=$(grep '^CALENDAR_KEY=' "$T/bhome/work/stack.env")
 ! grep -qF "${k1#CALENDAR_KEY=}" "$T/bout.txt" "$STUB_LOG"; ok $? "CALENDAR_KEY is never printed or passed on a command line"
 boxrun up-dir "$T/src" t2
-k2=$(grep '^CALENDAR_KEY=' "$T/bwork/stack.env")
+k2=$(grep '^CALENDAR_KEY=' "$T/bhome/work/stack.env")
 [ "$k1" != "$k2" ]; ok $? "CALENDAR_KEY is fresh per run"
-[ ! -e "$T/bwork/../harness-written" ] && [ -z "$(find "$HARN" -newer "$T/bin/sleep" -type f)" ]; ok $? "nothing is written into the harness"
+[ "$(sums)" = "$BEFORE" ]; ok $? "up-dir leaves every harness file unchanged (checksums)"
 
 echo "== box mode: unhealthy service"
 cat >"$T/bin/curl" <<'S'
@@ -136,7 +139,7 @@ grep -q -- '--name prreview-baseline-web' "$STUB_LOG" && grep -q -- '-p 127.0.0.
 grep -q 'curl .*http://127.0.0.1:28090/web/actuator/health' "$STUB_LOG"; ok $? "baseline health on 28090"
 
 echo "== box mode: down-all"
-mkdir -p "$T/bwork/build-x" "$T/bwork/build-y"
+mkdir -p "$T/bhome/work/build-x" "$T/bhome/work/build-y"
 printf 'prreview-voicelog-web:t1\nprreview-voicelog-admin:t2\nmaven:3.9-eclipse-temurin-21\nvoicelog-web:dev\n' >"$STUB_IMAGES"
 boxrun down-all
 tail -1 "$T/bout.txt" | grep -qx 'rc=0'; ok $? "down-all exits 0"
@@ -146,11 +149,34 @@ D=$(grep '^docker compose' "$STUB_LOG")
 grep -q 'docker rm -f prreview-baseline-web' "$STUB_LOG"; ok $? "down-all removes the baseline container"
 grep -q 'docker image rm.*prreview-voicelog-web:t1' "$STUB_LOG" && grep -q 'docker image rm.*prreview-voicelog-admin:t2' "$STUB_LOG"; ok $? "down-all removes prreview-voicelog images of every tag"
 ! grep 'image rm' "$STUB_LOG" | grep -qE 'maven|voicelog-web:dev'; ok $? "down-all removes only prreview-voicelog images"
-[ ! -e "$T/bwork/build-x" ] && [ ! -e "$T/bwork/build-y" ] && [ ! -e "$T/bwork/stack.env" ]; ok $? "down-all removes build copies and the env file"
+[ ! -e "$T/bhome/work/build-x" ] && [ ! -e "$T/bhome/work/build-y" ] && [ ! -e "$T/bhome/work/stack.env" ]; ok $? "down-all removes build copies and the env file"
 ! grep -qE 'volume (rm|prune)|prreview-m2' "$STUB_LOG"; ok $? "down-all never touches the prreview-m2 volume"
-rm -rf "$T/bwork"; : >"$STUB_IMAGES"
+[ "$(sums)" = "$BEFORE" ]; ok $? "down-all leaves every harness file unchanged (checksums)"
+rm -rf "$T/bhome/work"; : >"$STUB_IMAGES"
 boxrun down-all
 tail -1 "$T/bout.txt" | grep -qx 'rc=0'; ok $? "down-all works with nothing up"
+
+echo "== box mode: work dir, usage, failing steps"
+( cd "$T/vl" && PR_STACK_PROJECT=prreview PR_REVIEW_WORK=/tmp/elsewhere HOME="$T/bhome" DEV_ENV="$HARN" bash "$SK/pr-stack.sh" down-all >"$T/w.txt" 2>&1 ); [ $? != 0 ] && grep -q 'absolute path under' "$T/w.txt"; ok $? "PR_REVIEW_WORK outside \$HOME and /srv/prreview is refused"
+( cd "$T/vl" && PR_STACK_PROJECT=prreview HOME="$T/bhome" DEV_ENV="$HARN" bash "$SK/pr-stack.sh" bogus >"$T/u.txt" 2>&1 ); head -1 "$T/u.txt" | grep -q 'Box mode' && grep -q 'down-all' "$T/u.txt" && ! grep -q '^set -e' "$T/u.txt"; ok $? "usage prints the box lines"
+cp "$T/bin/docker" "$T/bin/docker.ok"
+cat >"$T/bin/docker" <<'S'
+#!/usr/bin/env bash
+echo "docker $*" >>"$STUB_LOG"
+case "$*" in *"up -d postgres"*) echo "port is already allocated"; exit 1;; esac
+exit 0
+S
+boxrun up-dir "$T/src" f1
+tail -1 "$T/bout.txt" | grep -qx 'rc=1' && grep -q 'port is already allocated' "$T/bout.txt"; ok $? "a failing infra start shows the tail of infra.log"
+cat >"$T/bin/docker" <<'S'
+#!/usr/bin/env bash
+echo "docker $*" >>"$STUB_LOG"
+case "$*" in *pg_isready*) exit 1;; esac
+exit 0
+S
+boxrun up-dir "$T/src" f2
+tail -1 "$T/bout.txt" | grep -qx 'rc=1' && grep -q 'infra did not become ready' "$T/bout.txt"; ok $? "infra that never gets ready fails with 'infra did not become ready'"
+cp "$T/bin/docker.ok" "$T/bin/docker"
 
 echo "== box mode: JVM caps (vendored compose)"
 V=$HARN/compose/voicelog.dev.yml
@@ -161,6 +187,8 @@ grep -A8 '^  mongo:' "$I" | grep -q 'mem_limit: 1g'; ok $? "mongo 1g"
 grep -A22 '^  kafka:' "$I" | grep -q 'mem_limit: 1g'; ok $? "kafka 1g"
 grep -A8 '^  postgres:' "$I" | grep -q 'mem_limit: 256m'; ok $? "postgres 256m"
 grep -A8 '^  redis:' "$I" | grep -q 'mem_limit: 256m'; ok $? "redis 256m"
+cpus=$(grep -E '^    cpus:' "$I" "$V" | awk '{s+=$NF} END {print s}')
+awk -v s="$cpus" 'BEGIN {exit !(s <= 2.4)}'; ok $? "CPU caps total about 2 (got $cpus)"
 grep -qE '^\s+ports:' "$I"; [ $? != 0 ]; ok $? "infra publishes no host ports"
 grep -q '127.0.0.1:28082' "$V" && grep -q '127.0.0.1:28080' "$V" && grep -q '127.0.0.1:28081' "$V"; ok $? "service ports bind 127.0.0.1 only"
 grep -E 'ports:' "$V" | grep -qv '127.0.0.1:'; [ $? != 0 ]; ok $? "no port is published on all interfaces"

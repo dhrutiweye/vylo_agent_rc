@@ -30,7 +30,11 @@ VL_REPO="${VL_REPO:-$HOME/Documents/code/vylo/voiceLog}"
 AV_REPO="${AV_REPO:-$HOME/Documents/code/python/AudioVerse}"
 if [ "$BOX" = 1 ]; then
   DEV_ENV="${DEV_ENV:-/usr/local/share/claude-agent/review/harness}"   # read-only: nothing is written there
-  WORK="${WORK:-$HOME/.cache/prreview}"
+  WORK="${PR_REVIEW_WORK:-$HOME/.cache/prreview}"
+  case "$WORK" in
+    "$HOME"/*|/srv/prreview/*) case "$WORK" in *..*) echo "pr-stack: PR_REVIEW_WORK must not contain '..'" >&2; exit 1;; esac;;
+    *) echo "pr-stack: PR_REVIEW_WORK must be an absolute path under \$HOME or /srv/prreview (got '$WORK')" >&2; exit 1;;
+  esac
 else
   DEV_ENV="${DEV_ENV:-$HOME/Documents/code/server/vylo-dev-env}"
   WORK="${PR_REVIEW_WORK:-$HOME/.cache/vylo-pr-review}"
@@ -189,11 +193,20 @@ box_env() {  # <tag> [fresh]: stack.env = env.stub + a CALENDAR_KEY made now + t
   fi
 }
 
+box_rm_builds() {  # <path...>: remove build copies; Maven ran as root, so fall back to removing them in a container
+  rm -rf "$@" 2>/dev/null || true
+  local p left=0; for p in "$@"; do [ -e "$p" ] && left=1; done
+  [ "$left" = 0 ] && return 0
+  docker run --rm -v "$WORK:/w" --entrypoint sh "$MAVEN_IMAGE" -c 'rm -rf /w/build-*' >/dev/null 2>&1 || true
+  for p in "$@"; do [ -e "$p" ] && die "cannot remove $p (root-owned build files); remove it as root"; done
+  return 0
+}
+
 box_build() {  # <dir> <tag> <module...>: copy the tree, build in a container, build the images
   local src="$1" tag="$2"; shift 2
   [ -d "$src" ] || die "no such directory: $src"
   local dir="$WORK/build-$tag" list; list=$(IFS=,; echo "$*")
-  rm -rf "$dir"; cp -a "$src" "$dir"   # the source may be read-only and Maven writes target/
+  box_rm_builds "$dir"; cp -a "$src" "$dir"   # the source may be read-only and Maven writes target/
   say "maven package ($list) in a container"
   docker run --rm --cpus 2 --memory 3g -v "$dir:/src" -v prreview-m2:/root/.m2 -w /src "$MAVEN_IMAGE" \
     mvn -q -B -pl "$list" -am -DskipTests package </dev/null || die "maven build failed"
@@ -209,22 +222,30 @@ box_why() {  # <service> <container>: the Caused by lines of the newest server l
   docker exec "$2" sh -c 'f=$(ls -t /data/*/*server.log 2>/dev/null | head -1); [ -n "$f" ] && grep "Caused by" "$f" | tail -n 20' </dev/null >&2 || true
 }
 
+box_fail() {  # <step> <message>: show the last 30 lines of that step's log, then stop
+  [ -f "$WORK/$1.log" ] && { echo "--- last 30 lines of $WORK/$1.log" >&2; tail -n 30 "$WORK/$1.log" >&2; }
+  die "$2"
+}
+
 cmd_up_dir() {
   local src="${1:-}" tag="${2:-}"; [ -n "$src" ] && [ -n "$tag" ] || die "usage: pr-stack.sh up-dir <dir> <tag>"
   box_check_tag "$tag"; preflight; mkdir -p "$WORK"; box_env "$tag" fresh
   box_build "$src" "$tag" "${MODULES[@]}"
   say "infra"
-  box_dc -f "$(box_infra)" up -d postgres mongo redis kafka >/dev/null 2>&1 || die "infra did not start"
-  local i; for i in $(seq 1 60); do
-    docker exec prreview-mongo-1 mongosh --quiet --eval 1 >/dev/null 2>&1 && docker exec prreview-postgres-1 pg_isready -q 2>/dev/null \
-      && docker exec prreview-kafka-1 /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1 && break; sleep 2
+  box_dc -f "$(box_infra)" up -d postgres mongo redis kafka >"$WORK/infra.log" 2>&1 || box_fail infra "infra did not start"
+  local i ready=0; for i in $(seq 1 60); do
+    if docker exec prreview-mongo-1 mongosh --quiet --eval 1 >/dev/null 2>&1 && docker exec prreview-postgres-1 pg_isready -q >/dev/null 2>&1 \
+      && docker exec prreview-kafka-1 /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1; then ready=1; break; fi
+    sleep 2
   done
-  bash "$DEV_ENV/seed/kafka/create-topics.sh" </dev/null >/dev/null 2>&1 || say "WARN: topic creation reported an error"
-  docker cp "$DEV_ENV/seed/mongo/seed-mongo.js" prreview-mongo-1:/tmp/seed-mongo.js
-  docker exec prreview-mongo-1 mongosh --quiet /tmp/seed-mongo.js </dev/null >/dev/null
-  bash "$DEV_ENV/seed/e2e-provision.sh" </dev/null >/dev/null 2>&1 || die "seed/e2e-provision.sh failed"
+  [ "$ready" = 1 ] || box_fail infra "infra did not become ready"
+  : >"$WORK/seed.log"
+  bash "$DEV_ENV/seed/kafka/create-topics.sh" </dev/null >>"$WORK/seed.log" 2>&1 || say "WARN: topic creation reported an error (see $WORK/seed.log)"
+  { docker cp "$DEV_ENV/seed/mongo/seed-mongo.js" prreview-mongo-1:/tmp/seed-mongo.js \
+    && docker exec prreview-mongo-1 mongosh --quiet /tmp/seed-mongo.js </dev/null; } >>"$WORK/seed.log" 2>&1 || box_fail seed "mongo seed failed"
+  bash "$DEV_ENV/seed/e2e-provision.sh" </dev/null >>"$WORK/seed.log" 2>&1 || box_fail seed "seed/e2e-provision.sh failed"
   say "voiceLog services"
-  box_dc -f "$(box_voicelog)" up -d --no-build --force-recreate heimdall web admin >/dev/null 2>&1 || die "services did not start"
+  box_dc -f "$(box_voicelog)" up -d --no-build --force-recreate heimdall web admin >"$WORK/services.log" 2>&1 || box_fail services "services did not start"
   local ok=1 s
   for s in "heimdall:28082/ums" "web:28080/web" "admin:28081/admin"; do
     if wait_http "http://127.0.0.1:${s#*:}/actuator/health" 100; then say "${s%%:*} healthy"
@@ -253,11 +274,7 @@ cmd_down_all() {
   local img; while read -r img; do
     [ -n "$img" ] && docker image rm -f "$img" >/dev/null 2>&1 || true
   done < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep '^prreview-voicelog-' || true)
-  rm -rf "$WORK"/build-* 2>/dev/null || true
-  # Maven runs as root in its container, so a build copy can hold files this user may not remove.
-  if ls -d "$WORK"/build-* >/dev/null 2>&1; then
-    docker run --rm -v "$WORK:/w" --entrypoint sh "$MAVEN_IMAGE" -c 'rm -rf /w/build-*' >/dev/null 2>&1 || true
-  fi
+  local b; for b in "$WORK"/build-*; do [ -e "$b" ] && box_rm_builds "$b"; done
   rm -rf "$WORK/stack.env" "$WORK/fakeaws"
   say "stack down, volumes and images removed (the prreview-m2 Maven cache is kept)"
 }
@@ -269,7 +286,7 @@ if [ "$BOX" = 1 ]; then
     up-dir) shift; cmd_up_dir "$@";; baseline-dir) shift; cmd_baseline_dir "$@";; down-all) cmd_down_all;;
     status) cmd_status;; drafts) cmd_drafts;;
     up|baseline|down) box_refuse "$1";;
-    *) sed -n '17,25p' "$0"; exit 2;;
+    *) sed -n '18,24p' "$0"; exit 2;;
   esac
   exit 0
 fi
