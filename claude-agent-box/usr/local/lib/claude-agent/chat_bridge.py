@@ -496,9 +496,7 @@ class Bridge:
             self.on_litellm_key(person, m["space"], text.strip())
             return
         if person["status"] == "active" and self._on_review_command(person, m["space"], text):
-            self.pending.pop(user, None)                    # before the thread lookup: the owner's approve is never a task reply
-            self.clarify.pop(user, None)
-            return
+            return                                          # before the thread lookup: never a task reply; other state is left alone
         if person["status"] == "active" and m["thread"]:
             try:                                            # every DM has a thread: a state error must not stop the commands
                 found = self.state.item_by_thread(user, m["thread"])
@@ -2373,19 +2371,29 @@ class SystemHost:
         """Drop msg in the review runner's inbox, <REVIEW_STATE_DIR>/<REVIEW_OWNER>/inbox/ (root, 700), as a new 600 file
         renamed into place so the runner never reads half a message. False (logged) on any error."""
         box = os.path.join(cfg["REVIEW_STATE_DIR"], cfg["REVIEW_OWNER"], "inbox")
-        name = "%d-%s.json" % (time.time_ns(), uuid.uuid4().hex[:8])
-        tmp = os.path.join(box, ".tmp-" + name)
+        stamp = "%d-%s" % (time.time_ns(), uuid.uuid4().hex[:8])
+        tmp = os.path.join(box, ".tmp-%s.part" % stamp)      # never *.json: the runner reads every such entry
+        made = False
         try:
-            os.makedirs(os.path.dirname(box), mode=0o711, exist_ok=True)
-            os.makedirs(box, mode=0o700, exist_ok=True)
+            for d, mode in ((cfg["REVIEW_STATE_DIR"], 0o711), (os.path.dirname(box), 0o711), (box, 0o700)):
+                if not os.path.isdir(d):
+                    os.mkdir(d, mode)
+                    os.chmod(d, mode)                        # mkdir's mode is cut by the umask
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            made = True
             with os.fdopen(fd, "w") as f:
                 json.dump(msg, f)
-            os.replace(tmp, os.path.join(box, name))
+            os.replace(tmp, os.path.join(box, stamp + ".json"))
             return True
-        except OSError as e:
+        except (OSError, TypeError, ValueError) as e:
             log.warning("could not write the review runner's inbox: %s", e.__class__.__name__)
             return False
+        finally:
+            if made:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     def launch_run(self, user, ref, request):
         """Write the request to ~/.claude/chat-requests/<ref>.json (owner-checked, no symlinks) and start

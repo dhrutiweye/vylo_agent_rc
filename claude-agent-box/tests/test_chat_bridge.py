@@ -200,7 +200,7 @@ class Base(unittest.TestCase):
                               "CHAT_STATE_FILE": self.state_file})
         self.store = cb.PeopleStore(self.people)
         self.chat, self.host = FakeChat(), FakeHost()
-        self.b = cb.Bridge(self.cfg, self.store, self.chat, self.host, now=lambda: self.clock[0])
+        self.b = cb.Bridge(self.cfg, self.store, self.chat, self.host, now=lambda: self.clock[0], review_cfg=None)
         self.addCleanup(lambda: self.assertEqual(self.chat.threaded, [], "a bot post asked for a thread"))
 
     def person(self, name="asha"):
@@ -2667,6 +2667,17 @@ class TestReview(AskBase):
         self.assertEqual(self.chat.sent[-1], (DM2, "Could not reach the review runner; try again."))
         self.assertEqual(self.host.launches(), [])
 
+    def test_owner_approve_leaves_a_pending_restart_question_alone(self):
+        self.b.pending["ravi"] = ("h", None, self.clock[0] + 60)
+        self.say("approve 749", who="ravi")
+        self.assertIn("ravi", self.b.pending)
+
+    def test_approved_review_does_not_use_the_owners_received_allowance(self):
+        self.review()
+        ask = self.state().asks()[-1]
+        self.say("yes", thread=ask["approval_thread"])
+        self.assertEqual(self.state().count_today("ask_received", "ravi"), 0)
+
     def test_review_feature_off_when_config_missing(self):
         self.b.review_cfg = None
         self.say("approve 749", who="ravi")
@@ -2754,6 +2765,26 @@ class TestSystemHostReviewInbox(unittest.TestCase):
             self.assertEqual(oct(os.stat(os.path.join(box, name)).st_mode & 0o777), "0o600")
             with open(os.path.join(box, name)) as f:
                 self.assertEqual(json.load(f), {"kind": "approve", "text": "approve 7"})
+
+    def test_temp_name_never_ends_in_json_and_failures_leave_nothing(self):
+        import unittest.mock as mock
+        with tempfile.TemporaryDirectory() as d:
+            cfg = dict(REVIEW_CFG, REVIEW_STATE_DIR=d)
+            seen = []
+            real = os.open
+            def spy(path, *a, **k):
+                seen.append(os.path.basename(path)); return real(path, *a, **k)
+            with mock.patch("os.open", spy):
+                self.assertTrue(cb.SystemHost().write_review_inbox(cfg, {"kind": "approve"}))
+            self.assertFalse(seen[-1].endswith(".json"))
+            box = os.path.join(d, "ravi", "inbox")
+            before = os.listdir(box)
+            with self.assertLogs("chat_bridge", "WARNING"):
+                self.assertFalse(cb.SystemHost().write_review_inbox(cfg, {"kind": object()}))     # json.dump fails
+            with mock.patch("os.replace", side_effect=OSError("x")), self.assertLogs("chat_bridge", "WARNING"):
+                self.assertFalse(cb.SystemHost().write_review_inbox(cfg, {"kind": "approve"}))
+            self.assertEqual(os.listdir(box), before)
+            self.assertEqual(oct(os.stat(os.path.join(d, "ravi")).st_mode & 0o777), "0o711")
 
     def test_an_unwritable_inbox_returns_false(self):
         with tempfile.NamedTemporaryFile() as f:
