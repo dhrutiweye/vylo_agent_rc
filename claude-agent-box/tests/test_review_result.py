@@ -276,6 +276,11 @@ class TestUnattendedDoc(unittest.TestCase):
             self.assertIn(needle, self.md)
         self.assertIn("Never use `dep-down.sh`", self.md)
         self.assertIn("Anything other than `prreview`", self.md)
+        self.assertIn("only on `prreview-*` containers", self.md)
+        for needle in ("`vylo-dev-*` become `prreview-*`", "`1808x` become `2808x`", "18090 becomes 28090",
+                       "`baseline-dir` is **not available in this phase**", "reasoned",
+                       "$PR_REVIEW_WORK/up.log", "must differ"):
+            self.assertIn(needle, self.md)
         self.assertIn("nothing exercisable on the stack:", self.md)
         self.assertIn("pr-stack.sh down-all` before carrying on", self.md)
         self.assertIn("in/diff.patch", self.md)

@@ -1,5 +1,7 @@
 # Impact playbook
 
+> On the review box (`PR_STACK_PROJECT=prreview`): use the box-mode mapping in `UNATTENDED.md` (`vylo-dev-*` is `prreview-*`, ports 1808x are 2808x, baseline 18090 is 28090, no `baseline-dir`).
+
 "Impact" means: what is different for users and for the people running the service once this
 PR is live, including on a bad day. Pick the probes the diff calls for; a two-line fix needs
 one or none, a new collection on a hot path needs most of them.

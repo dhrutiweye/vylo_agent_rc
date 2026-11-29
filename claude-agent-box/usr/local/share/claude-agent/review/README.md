@@ -16,6 +16,12 @@ Reviews run without the stack until you switch it on. Steps:
 3. Run `sudo systemctl restart claude-review-runner`.
 4. The first build needs the `maven:3.9-eclipse-temurin-21` image. It is already pulled on the box.
 
-The runner takes the stack down (`pr-stack.sh down-all`) after every run and when it starts, if no review is running.
+The runner takes the stack down (`pr-stack.sh down-all`) after every run and when it starts, if no review is running. It also takes a leftover stack down once when a run is held back by the memory or disk gate and nothing is running. `down-all` sweeps by the `prreview` compose label and fails (non-zero, logged) if any `prreview` container is still there.
+
+To turn the stack off again: set `REVIEW_STACK=0` in `/etc/claude-code/review-runner.env`, run `sudo add-review-user.sh dhrutiman` again (it now removes `dhrutiman-review` from the `docker` group) and restart `claude-review-runner`.
+
+Teardown covers only the `prreview` compose project and the named `prreview` objects (network, baseline container, `prreview-voicelog-*` images). A container a session starts some other way (a plain `docker run -d`, another compose project) survives it; that is inherent to R1b.
+
+The Maven cache volume `prreview-m2` is shared by all PRs and is never removed by teardown. A PR could plant artefacts in it that a later PR's build uses (within R1b: the session already has Docker). Prune it by hand if it grows: `docker volume rm prreview-m2`.
 
 Risk R1b: docker is root-equivalent on this box, and the review user can now use it (accepted 29 Nov).

@@ -50,7 +50,11 @@ free_gb() { df -k "$HOME" | awk 'NR==2 {printf "%d", $4/1024/1024}'; }
 dc()   { (cd "$DEV_ENV" && docker compose --env-file .env "$@" </dev/null); }
 
 preflight() {
-  docker images >/dev/null 2>&1 || die "Docker is not healthy. If it reports input/output errors, free disk space, then: colima stop && colima start"
+  if [ "$BOX" = 1 ]; then
+    docker images >/dev/null 2>&1 || die "Docker is not reachable: is the review user in the docker group (REVIEW_STACK=1, then add-review-user.sh)?"
+  else
+    docker images >/dev/null 2>&1 || die "Docker is not healthy. If it reports input/output errors, free disk space, then: colima stop && colima start"
+  fi
   local g; g=$(free_gb)
   [ "$g" -ge "$MIN_FREE_GB" ] || die "only ${g} GB free on this Mac; builds need ~${MIN_FREE_GB} GB. A full disk corrupts the Colima VM. Free space first (docker builder prune -af; colima ssh -- sudo fstrim -av)."
   if [ "$BOX" = 1 ]; then [ -f "$DEV_ENV/env.stub" ] || die "$DEV_ENV/env.stub is missing"
@@ -78,7 +82,8 @@ build_voicelog() {  # <dir> <tag> <module...>
 }
 
 wait_http() {  # <url> <tries>
-  local i c; for i in $(seq 1 "${2:-60}"); do c=$(curl -s -o /dev/null -w '%{http_code}' "$1" || true); [ "$c" = 200 ] && return 0; sleep 3; done; return 1
+  local i c m=(); [ "$BOX" = 1 ] && m=(-m 5)   # box mode: a half-open connection must not hang a probe
+  for i in $(seq 1 "${2:-60}"); do c=$(curl ${m[@]+"${m[@]}"} -s -o /dev/null -w '%{http_code}' "$1" || true); [ "$c" = 200 ] && return 0; sleep 3; done; return 1
 }
 
 cmd_up() {
@@ -147,7 +152,8 @@ cmd_baseline() {
 }
 
 cmd_status() {
-  docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep -E 'vylo-dev|voicelog|stt-dev|audioverse|prreview' || echo "(no stack containers)"
+  local pat='vylo-dev|voicelog|stt-dev|audioverse|prreview'; [ "$BOX" = 1 ] && pat='prreview'   # box mode: never list a colleague's containers
+  docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep -E "$pat" || echo "(no stack containers)"
   echo "free disk: $(free_gb) GB"
 }
 
@@ -275,7 +281,15 @@ cmd_down_all() {
     [ -n "$img" ] && docker image rm -f "$img" >/dev/null 2>&1 || true
   done < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep '^prreview-voicelog-' || true)
   local b; for b in "$WORK"/build-*; do [ -e "$b" ] && box_rm_builds "$b"; done
-  rm -rf "$WORK/stack.env" "$WORK/fakeaws"
+  rm -rf "$WORK/stack.env" "$WORK/fakeaws"; rm -f "$WORK"/jwt-*
+  # Fallback and check: whatever compose did not remove, found by the project label only (never a broader pattern).
+  # The Maven cache prreview-m2 is created by `docker run -v`, carries no label, and is skipped here by name anyway.
+  local lab="label=com.docker.compose.project=prreview" id v left
+  while read -r id; do [ -n "$id" ] && { docker rm -f "$id" >/dev/null 2>&1 || true; }; done < <(docker ps -aq --filter "$lab" 2>/dev/null || true)
+  while read -r v; do [ -n "$v" ] && [ "$v" != prreview-m2 ] && { docker volume rm -f "$v" >/dev/null 2>&1 || true; }; done < <(docker volume ls -q --filter "$lab" 2>/dev/null || true)
+  docker network rm prreview-net >/dev/null 2>&1 || true
+  left=$(docker ps -aq --filter "$lab" 2>&1) || die "down-all could not check the stack: Docker is unreachable ($left)"
+  [ -z "$left" ] || die "down-all: containers of the prreview project are still there after removal: $(echo "$left" | tr '\n' ' ')"
   say "stack down, volumes and images removed (the prreview-m2 Maven cache is kept)"
 }
 

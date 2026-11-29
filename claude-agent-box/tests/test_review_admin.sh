@@ -27,6 +27,11 @@ cat >"$T/bin/usermod" <<'S'
 #!/usr/bin/env bash
 echo "usermod $*" >>"$STUB_LOG"
 S
+cat >"$T/bin/gpasswd" <<'S'
+#!/usr/bin/env bash
+echo "gpasswd $*" >>"$STUB_LOG"
+exit 3
+S
 cat >"$T/bin/chown" <<'S'
 #!/usr/bin/env bash
 echo "chown $*" >>"$STUB_LOG"
@@ -66,7 +71,7 @@ bash "$A" dhrutiman extra >/dev/null 2>&1; [ $? != 0 ]; ok $? "an extra argument
 out=$(bash "$A" dhrutiman 2>&1); ok $? "first run succeeds ($out)"
 H=$T/root/home/dhrutiman-review
 grep -q 'useradd -m -s /bin/bash' "$STUB_LOG" && grep -q 'usermod -L dhrutiman-review' "$STUB_LOG"; ok $? "user created, password locked"
-! grep -qE 'docker|usermod -aG' "$STUB_LOG"; ok $? "REVIEW_STACK off (no env file): never added to the docker group"
+! grep -q 'usermod -aG' "$STUB_LOG"; ok $? "REVIEW_STACK off (no env file): never added to the docker group"
 [[ $out == *"REVIEW_STACK=1"* ]]; ok $? "off: prints how to turn the stack on"
 [ "$(mode "$H")" = 700 ]; ok $? "the review home is 700"
 [ ! -e "$H/.claude" ] && [ -z "$(ls -A "$H")" ]; ok $? "nothing created under the review home (no .claude, no skill copy)"
@@ -85,7 +90,8 @@ bash "$A" dhrutiman >/dev/null 2>&1; ok $? "second run succeeds"
 ENVF=$T/root/etc/claude-code/review-runner.env; mkdir -p "$(dirname "$ENVF")"
 for off in "REVIEW_STACK=0" "# REVIEW_STACK=1" "REVIEW_STACK=maybe" ""; do
   printf '%s\n' "$off" >"$ENVF"; : >"$STUB_LOG"; bash "$A" dhrutiman >/dev/null 2>&1
-  ! grep -qE 'docker|usermod -aG' "$STUB_LOG"; ok $? "REVIEW_STACK off ('$off'): never added to the docker group"
+  ! grep -q 'usermod -aG' "$STUB_LOG"; ok $? "REVIEW_STACK off ('$off'): never added to the docker group"
+  grep -q '^gpasswd -d dhrutiman-review docker$' "$STUB_LOG"; ok $? "REVIEW_STACK off ('$off'): removed from the docker group (a failing gpasswd is tolerated)"
 done
 for on in "REVIEW_STACK=1" "REVIEW_STACK = true" "REVIEW_STACK=YES"; do
   printf 'REVIEW_DRY_RUN=1\n%s\n' "$on" >"$ENVF"; : >"$STUB_LOG"; out=$(bash "$A" dhrutiman 2>&1)

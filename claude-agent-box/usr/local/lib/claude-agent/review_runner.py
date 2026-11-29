@@ -167,6 +167,7 @@ class Runner:
         self.queue.recover()          # a run the restart cut off is queued again
         self.state["current"] = None  # and its unit, if still alive, is seen by running_review_units()
         self._wait_logged = False
+        self._wait_torn_down = False
         if self.stack and self.host.running_review_units() == 0:
             self._teardown()          # whatever a crash left of the stack
         self._prune()
@@ -341,6 +342,7 @@ class Runner:
         need_mem, need_disk = self.cfg["REVIEW_MIN_MEM_GB"], self.cfg["REVIEW_MIN_DISK_GB"]
         if mem >= need_mem and disk >= need_disk:
             self._wait_logged = False
+            self._wait_torn_down = False
             return True
         if not self._wait_logged:
             self._wait_logged = True
@@ -350,6 +352,18 @@ class Runner:
             if disk < need_disk:
                 low.append("disk %.1f GB < %d GB" % (disk, need_disk))
             log.info("waiting for memory/disk: %s", ", ".join(low))
+        return False
+
+    def _stack_ready_or_clear(self):
+        """The gate; if it fails with no run and no review unit alive, a leftover stack may be what holds the memory:
+        take it down once per wait episode and read the gate again."""
+        if self._stack_ready():
+            return True
+        if (not self._wait_torn_down and not self.state.get("current")
+                and self.host.running_review_units() == 0):
+            self._wait_torn_down = True
+            self._teardown()
+            return self._stack_ready()
         return False
 
     def _finish(self, entry, cur, rc):
@@ -494,7 +508,7 @@ class Runner:
             return self._pause("jira")
         if self._waiting_for_ci(entry):
             return
-        if self.stack and not self._stack_ready():
+        if self.stack and not self._stack_ready_or_clear():
             return
         self.queue.mark(entry.repo, entry.pr, entry.sha, "running")
         try:

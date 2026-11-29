@@ -57,6 +57,9 @@ if [ "$STACK" = 1 ]; then
   usermod -aG docker "$REVIEW"
   echo "$REVIEW is in the docker group: review sessions can run the test stack. Docker is root-equivalent on this box (risk R1b, accepted 29 Nov)."
 else
+  # Switching the stack off must also take the Docker access away (root-equivalent, R1b).
+  gpasswd -d "$REVIEW" docker >/dev/null 2>&1 || true   # not a member, or no docker group: nothing to remove
+  echo "$REVIEW is not in the docker group (REVIEW_STACK is off): removed it if it was a member."
   echo "To let reviews run the test stack: set REVIEW_STACK=1 in /etc/claude-code/review-runner.env, rerun this script, restart claude-review-runner."
 fi
 

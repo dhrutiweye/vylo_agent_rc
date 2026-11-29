@@ -156,6 +156,50 @@ rm -rf "$T/bhome/work"; : >"$STUB_IMAGES"
 boxrun down-all
 tail -1 "$T/bout.txt" | grep -qx 'rc=0'; ok $? "down-all works with nothing up"
 
+echo "== box mode: down-all sweep and check (I1), jwt files (M9), status (M3), curl -m (M4), preflight (M11)"
+cp "$T/bin/docker" "$T/bin/docker.ok"
+cat >"$T/bin/docker" <<'S'
+#!/usr/bin/env bash
+echo "docker $*" >>"$STUB_LOG"
+case "$*" in
+  "ps -aq --filter label=com.docker.compose.project=prreview") cat "$STUB_PS" 2>/dev/null; exit "${STUB_PS_RC:-0}";;
+  "rm -f c1"|"rm -f c2") [ -n "${STUB_RM_CLEARS:-}" ] && : >"$STUB_PS";;
+  "volume ls -q --filter label=com.docker.compose.project=prreview") printf 'prreview_pg_data\nprreview-m2\n';;
+  "ps -a --format"*) printf 'prreview-web-1\tx\tUp\nvylo-dev-mongo-1\tx\tUp\ncolleague-api\tx\tUp\n';;
+esac
+exit 0
+S
+export STUB_PS=$T/ps
+mkdir -p "$T/bhome/work"; : >"$T/bhome/work/jwt-a"; : >"$T/bhome/work/jwt-b"
+printf 'c1\nc2\n' >"$STUB_PS"; STUB_RM_CLEARS=1 boxrun down-all
+tail -1 "$T/bout.txt" | grep -qx 'rc=0'; ok $? "down-all: leftovers swept by label then gone: exit 0"
+grep -q '^docker rm -f c1$' "$STUB_LOG" && grep -q '^docker rm -f c2$' "$STUB_LOG"; ok $? "down-all removes each container found by the prreview label"
+grep -q '^docker volume rm -f prreview_pg_data$' "$STUB_LOG"; ok $? "down-all removes a labelled volume"
+! grep -q 'volume rm.*prreview-m2' "$STUB_LOG"; ok $? "down-all never removes prreview-m2, even if listed"
+grep -q '^docker network rm prreview-net$' "$STUB_LOG"; ok $? "down-all removes the prreview-net network"
+[ ! -e "$T/bhome/work/jwt-a" ] && [ ! -e "$T/bhome/work/jwt-b" ]; ok $? "down-all removes the jwt files"
+! grep -E '^docker (rm|volume rm|network rm)' "$STUB_LOG" | grep -vE 'prreview|c1|c2' | grep -q .; ok $? "down-all removes only prreview objects"
+printf 'c1\n' >"$STUB_PS"; boxrun down-all
+tail -1 "$T/bout.txt" | grep -qx 'rc=1' && grep -q 'still there' "$T/bout.txt"; ok $? "down-all exits non-zero when a prreview container survives"
+: >"$STUB_PS"; STUB_PS_RC=1 boxrun down-all
+tail -1 "$T/bout.txt" | grep -qx 'rc=1'; ok $? "down-all exits non-zero when Docker cannot be queried"
+: >"$STUB_PS"; boxrun down-all
+tail -1 "$T/bout.txt" | grep -qx 'rc=0'; ok $? "down-all exits 0 when nothing was up"
+boxrun status
+grep -q prreview-web-1 "$T/bout.txt" && ! grep -qE 'vylo-dev|colleague' "$T/bout.txt"; ok $? "status in box mode lists only prreview containers"
+cp "$T/bin/docker.ok" "$T/bin/docker"
+boxrun up-dir "$T/src" m4; grep -q 'curl -m 5 -s -o /dev/null .*127.0.0.1:28082' "$STUB_LOG"; ok $? "box mode health probes use curl -m 5"
+cat >"$T/bin/docker" <<'S'
+#!/usr/bin/env bash
+[ "$1" = images ] && [ "${2:-}" != --format ] && exit 1
+exit 0
+S
+boxrun up-dir "$T/src" m11
+tail -1 "$T/bout.txt" | grep -qx 'rc=1' && grep -q 'docker group' "$T/bout.txt" && ! grep -qi colima "$T/bout.txt"; ok $? "preflight in box mode points at the docker group, not Colima"
+( cd "$T/vl" && env -u PR_STACK_PROJECT VL_REPO="$T/vl" DEV_ENV="$T/dev" PR_REVIEW_WORK="$T/work" HOME="$T/home" bash "$SK/pr-stack.sh" status >"$T/o.txt" 2>&1 ); true
+( cd "$T/vl" && env -u PR_STACK_PROJECT VL_REPO="$T/vl" DEV_ENV="$T/dev" PR_REVIEW_WORK="$T/work" HOME="$T/home" MIN_FREE_GB=0 bash "$SK/pr-stack.sh" up 1 >"$T/o.txt" 2>&1 ); grep -q colima "$T/o.txt"; ok $? "preflight in default mode keeps the Colima advice"
+cp "$T/bin/docker.ok" "$T/bin/docker"
+
 echo "== box mode: work dir, usage, failing steps"
 ( cd "$T/vl" && PR_STACK_PROJECT=prreview PR_REVIEW_WORK=/tmp/elsewhere HOME="$T/bhome" DEV_ENV="$HARN" bash "$SK/pr-stack.sh" down-all >"$T/w.txt" 2>&1 ); [ $? != 0 ] && grep -q 'absolute path under' "$T/w.txt"; ok $? "PR_REVIEW_WORK outside \$HOME and /srv/prreview is refused"
 ( cd "$T/vl" && PR_STACK_PROJECT=prreview HOME="$T/bhome" DEV_ENV="$HARN" bash "$SK/pr-stack.sh" bogus >"$T/u.txt" 2>&1 ); head -1 "$T/u.txt" | grep -q 'Box mode' && grep -q 'down-all' "$T/u.txt" && ! grep -q '^set -e' "$T/u.txt"; ok $? "usage prints the box lines"
@@ -236,6 +280,14 @@ grep -q 'http://127.0.0.1:28080/web/api/v1/info' "$STUB_LOG"; ok $? "burst.sh ta
 : >"$STUB_LOG"
 env -u PR_STACK_PROJECT bash "$SK/dep-down.sh" vylo-dev-mongo-1 -- true >/dev/null 2>&1
 grep -q 'docker stop vylo-dev-mongo-1' "$STUB_LOG"; ok $? "dep-down.sh passes its container through"
+
+echo "== dep-down.sh guard"
+: >"$STUB_LOG"
+PR_STACK_PROJECT=prreview bash "$SK/dep-down.sh" vylo-dev-mongo-1 -- true >"$T/dd.txt" 2>&1; rc=$?
+[ "$rc" != 0 ] && grep -q 'prreview-' "$T/dd.txt" && ! grep -q 'docker' "$STUB_LOG"; ok $? "dep-down.sh in box mode refuses a non-prreview container and touches nothing"
+: >"$STUB_LOG"
+PR_STACK_PROJECT=prreview bash "$SK/dep-down.sh" prreview-mongo-1 -- true >/dev/null 2>&1
+grep -q 'docker stop prreview-mongo-1' "$STUB_LOG"; ok $? "dep-down.sh in box mode accepts a prreview-* container"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

@@ -252,6 +252,35 @@ class TestStack(Base):
         self.assertEqual(len(waits), 1)
         self.assertIn("2.0 GB < 6 GB", waits[0])
 
+    def test_gate_fail_tears_down_a_leftover_stack_once_then_starts(self):
+        self.want(1)
+        self.host.mem = 3.0
+        def freed():
+            self.host.teardowns.append(1); self.host.mem = 9.0; return True
+        self.host.teardown = freed
+        self.runner.tick()
+        self.assertEqual(len(self.host.teardowns), 1)
+        self.assertEqual(len(self.host.launched), 1)
+
+    def test_gate_keeps_failing_tears_down_only_once_per_wait(self):
+        self.want(1)
+        self.host.mem = 3.0
+        for _ in range(4):
+            self.runner.tick()
+        self.assertEqual(len(self.host.teardowns), 1)
+        self.assertEqual(self.host.launched, [])
+        self.host.mem = 9.0
+        self.runner.tick()                      # passes: the episode ends
+        self.assertEqual(len(self.host.launched), 1)
+
+    def test_gate_fail_with_a_unit_running_does_not_tear_down(self):
+        self.want(1)
+        self.host.mem = 3.0
+        self.host.units = 1
+        for _ in range(3):
+            self.runner.tick()
+        self.assertEqual(self.host.teardowns, [])
+
     def test_stack_off_skips_gate(self):
         self.cfg["REVIEW_STACK"] = False
         self.runner = self.make_runner()

@@ -119,10 +119,15 @@ from reading, or read from `checks.json`. Say so.
 Set `S=/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts` (root-owned, read-only). Do steps 1
 to 6 above first, the trace included, so you know what to exercise. Then:
 
-1. **Bring the PR up.** It takes about 4 to 6 minutes: a Maven build in a container, then the stack.
+1. **Bring the PR up.** It takes about 4 to 10 minutes: a Maven build in a container, then the stack. The Bash tool
+   stops a command after 2 minutes by default, so run it in the background and poll the log:
    ```
-   $S/pr-stack.sh up-dir "$REVIEW_RUN_DIR/in/src" pr<N>
+   $S/pr-stack.sh up-dir "$REVIEW_RUN_DIR/in/src" pr<N> > "$PR_REVIEW_WORK/up.log" 2>&1 &
    ```
+   Then check `tail -n 5 "$PR_REVIEW_WORK/up.log"` every minute or so until it says `ready` or the process has exited
+   (`wait` for it, or `jobs`). Do not start requests before `ready`. (Or run it in the foreground with the Bash
+   tool's maximum timeout, 600000 ms.) The tags you pass to `up-dir` and `baseline-dir` must differ: the same tag
+   overwrites the PR build.
    If it exits non-zero, write `ran_on_stack: false` and `not_run_reason: "stack did not start: <service or step>"`,
    run `$S/pr-stack.sh down-all` before carrying on reading only. **A stack failure is never a PR finding.** The same goes for a PR that cannot be
    built: write `not_run_reason: "build failed: <one line>"`, then judge the build failure on its merits. A compile
@@ -147,14 +152,22 @@ to 6 above first, the trace included, so you know what to exercise. Then:
    2. Run regression on the endpoints the diff touches and on their callers. `make modules` in `src/` shows which
       modules the diff affects. If `make modules` fails (`src/` has no `.git`), take the module list from the file
       paths in `in/pr.json` (`files`) or `in/diff.patch`.
-   3. Run the impact probes from `$S/../references/impact-playbook.md` that fit the diff.
+   3. Run the impact probes from `$S/../references/impact-playbook.md` that fit the diff, with the box-mode
+      mapping below.
    For each finding, say whether it is **measured** (a request or probe showed it) or **reasoned** (you read it). A
    claim disproved by a request is blocker kind 2. A bug reproduced on the stack is blocker kind 6, with the request
    and response.
 4. **Known gap: settings.** `/api/v1/info`, `/api/v1/vocabulary` and anything that reads the settings catalog
    return 500 "settings catalog unavailable" in this harness. Never report that, and skip those endpoints.
-5. **Do not use** `baseline-dir`, unless `$REVIEW_RUN_DIR/in/base-src` exists. Never use `dep-down.sh`: stopping a
-   shared dependency is the runner's job.
+5. **Box-mode mapping for the impact playbook.** The playbook is written for the Mac stack. Here:
+   - container names `vylo-dev-*` become `prreview-*` (`prreview-mongo-1`, `prreview-postgres-1`, `prreview-redis-1`,
+     `prreview-kafka-1`, `prreview-heimdall-1`);
+   - ports `1808x` become `2808x` (web 28080, admin 28081, heimdall 28082), and the baseline port 18090 becomes 28090;
+   - `baseline-dir` is **not available in this phase**: the runner gives no `in/base-src`. So any before/after
+     comparison is **reasoned** from reading the code, never measured. Say so in the report;
+   - `$S/dep-down.sh <container> -- <command>` (stop a dependency, run the command, always restart it) is allowed
+     **only on `prreview-*` containers**; it refuses anything else. Never use `dep-down.sh` on any other container,
+     and still tear the whole stack down at the end (step 6).
 6. **Always finish with** `$S/pr-stack.sh down-all`, even when you stop early. The runner also tears down after
    you, but do it yourself.
 7. **Scratch files** go only under `$PR_REVIEW_WORK` or `$REVIEW_RUN_DIR/out/`. Nowhere else, never `/tmp`.
