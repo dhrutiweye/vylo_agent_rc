@@ -274,7 +274,11 @@ class TestUnattendedDoc(unittest.TestCase):
                        "stack did not start:", "build failed:", "login.sh", "api.sh", "mongo.sh",
                        "make modules", "impact-playbook.md", "PR_REVIEW_WORK"):
             self.assertIn(needle, self.md)
-        self.assertNotIn("dep-down.sh`", self.md.split("Do not use")[0])
+        self.assertIn("Never use `dep-down.sh`", self.md)
+        self.assertIn("Anything other than `prreview`", self.md)
+        self.assertIn("nothing exercisable on the stack:", self.md)
+        self.assertIn("pr-stack.sh down-all` before carrying on", self.md)
+        self.assertIn("in/diff.patch", self.md)
 
     def test_an_example_in_the_doc_passes_the_validator(self):
         blocks = re.findall(r"```json\n(.*?)```", self.md, re.S)

@@ -106,7 +106,7 @@ the run folder, say so in the review as "I could not check X".
 
 ## The test stack: on or off
 
-Run `echo "$PR_STACK_PROJECT"` first. Empty means the stack is **off**. `prreview` means it is **on**.
+Run `echo "$PR_STACK_PROJECT"` first. `prreview` means the stack is **on**. Anything other than `prreview` (empty, or any other value) means it is **off**.
 
 ### Stack off: reading only
 
@@ -124,7 +124,7 @@ to 6 above first, the trace included, so you know what to exercise. Then:
    $S/pr-stack.sh up-dir "$REVIEW_RUN_DIR/in/src" pr<N>
    ```
    If it exits non-zero, write `ran_on_stack: false` and `not_run_reason: "stack did not start: <service or step>"`,
-   and carry on reading only. **A stack failure is never a PR finding.** The same goes for a PR that cannot be
+   run `$S/pr-stack.sh down-all` before carrying on reading only. **A stack failure is never a PR finding.** The same goes for a PR that cannot be
    built: write `not_run_reason: "build failed: <one line>"`, then judge the build failure on its merits. A compile
    error in the PR is a finding (blocker kind 2 or 6). A missing dependency or a harness problem is not.
    A PR that needs the pipeline (Kafka consumers fed by AudioVerse, STT) or S3 to show its behaviour cannot be
@@ -145,7 +145,8 @@ to 6 above first, the trace included, so you know what to exercise. Then:
       `api.sh` is `<jwt-file> <METHOD> <path> [curl args]`; `PICK=data.field` prints only that field. `mongo.sh`
       takes a JavaScript string and an optional database (default `vylo_tenant_te000`).
    2. Run regression on the endpoints the diff touches and on their callers. `make modules` in `src/` shows which
-      modules the diff affects.
+      modules the diff affects. If `make modules` fails (`src/` has no `.git`), take the module list from the file
+      paths in `in/pr.json` (`files`) or `in/diff.patch`.
    3. Run the impact probes from `$S/../references/impact-playbook.md` that fit the diff.
    For each finding, say whether it is **measured** (a request or probe showed it) or **reasoned** (you read it). A
    claim disproved by a request is blocker kind 2. A bug reproduced on the stack is blocker kind 6, with the request
@@ -160,7 +161,8 @@ to 6 above first, the trace included, so you know what to exercise. Then:
 8. **Time.** The whole run has 60 minutes. Budget about 10 for the build and stack, and keep 5 at the end to write
    `result.json` and `report.md`. If time is short, write what you have and say what was not exercised.
 
-`ran_on_stack` is `true` only when `up-dir` succeeded and at least one request ran against the stack. Everything you
+`ran_on_stack` is `true` only when `up-dir` succeeded and at least one request ran against the stack. If it came up
+but nothing could be exercised, write `false` with the "nothing exercisable" reason. Everything you
 did not exercise is reasoned, and you say so.
 
 ## What you write
@@ -176,7 +178,9 @@ One JSON object with exactly these top-level keys, and no others:
 - `verdict`: `"blocked"` if and only if `blockers` is not empty, else `"clean"`.
 - `ran_on_stack`: `true` only when the stack came up and at least one request ran against it, else `false`.
 - `not_run_reason`: `null` when `ran_on_stack` is true. Otherwise exactly one of `"stack not enabled yet"` (stack
-  off), `"stack did not start: <service or step>"` or `"build failed: <one line>"`. Never empty when `false`.
+  off), `"stack did not start: <service or step>"`, `"build failed: <one line>"` or
+  `"nothing exercisable on the stack: <why>"` (`up-dir` succeeded but no request could exercise the change, for
+  example only settings endpoints or pipeline-only behaviour). Never empty when `false`.
 - `blockers`: a list of `{"title": <at most 120 characters>, "detail": <text>}`.
 - `decisions`: a list of `{"title": <at most 120 characters>, "question": <a question to the author>}`.
 - `suggestions`: a list of strings.
