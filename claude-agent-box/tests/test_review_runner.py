@@ -1,0 +1,550 @@
+"""Tests for the PR review runner (review_runner.py): a FakeHost, a clock and canned run outcomes. No network.
+
+  python3 -m unittest tests.test_review_runner     (from the bundle directory)
+"""
+import json
+import logging
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, "..", "usr", "local", "lib", "claude-agent"))
+import review_config  # noqa: E402
+import review_github  # noqa: E402
+import review_prepare  # noqa: E402
+import review_queue as rq  # noqa: E402
+import review_runner as rr  # noqa: E402
+
+NOW = 1_000_000.0
+REPO = "WeyeTech/voiceLog"
+SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+SHA2 = "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+OK_JSON = json.dumps({"is_error": False, "result": "done"})
+SIGNIN_JSON = json.dumps({"is_error": True, "api_error_status": 401, "result": "Invalid API key"})
+USAGE_JSON = json.dumps({"is_error": True, "api_error_status": 429, "result": "usage limit"})
+
+
+def pr_info(sha=SHA, **kw):
+    d = {"state": "open", "merged": False, "draft": False, "base": "master", "author": "priyanshu",
+         "head_sha": sha, "title": "Add folder rules", "size": 10}
+    d.update(kw)
+    return d
+
+
+def result_for(sha, blocked=False):
+    return {"sha": sha, "verdict": "blocked" if blocked else "clean", "ran_on_stack": False,
+            "not_run_reason": "stack off", "blockers": [{"title": "Race", "detail": "two writers"}] if blocked else [],
+            "decisions": [], "suggestions": [],
+            "contract": {"breaking": [], "additive": [], "frontend_owner": None},
+            "review_body": "looks fine", "report_path": "/x/out/report.md"}
+
+
+def setUpModule():
+    logging.disable(logging.CRITICAL)  # the runner logs its refusals and retries; keep the test output clean
+
+
+def tearDownModule():
+    logging.disable(logging.NOTSET)
+
+
+class FakeGH:
+    def __init__(self):
+        self.prs = {}
+        self.req = {}
+        self.checks_by_sha = {}
+        self.reviewed = set()
+        self.posted = []
+        self.fail = False
+
+    def pr(self, repo, n):
+        if self.fail:
+            raise review_github.GitHubError("down")
+        return dict(self.prs[(repo, n)])
+
+    def requested(self, repo):
+        if self.fail:
+            raise review_github.GitHubError("down")
+        return list(self.req.get(repo, []))
+
+    def checks(self, repo, sha):
+        return list(self.checks_by_sha.get(sha, []))
+
+    def has_review_at(self, repo, n, sha):
+        return (repo, n, sha) in self.reviewed
+
+    def post_review(self, repo, n, sha, event, body):
+        self.posted.append((repo, n, sha, event, body))
+
+
+class Handle:
+    def __init__(self):
+        self.rc = None
+
+    def poll(self):
+        return self.rc
+
+
+class FakeHost:
+    def __init__(self):
+        self.gh = FakeGH()
+        self.jira = None
+        self.notes, self.person_notes, self.inbox = [], [], []
+        self.launched, self.handles = [], []
+        self.stdout = OK_JSON
+        self.units = 0
+        self.gh_good = self.jira_good = True
+
+    def run(self, argv, stdin=None):
+        return 0, ""
+
+    def notify(self, text):
+        self.notes.append(text)
+
+    def notify_person(self, name, text):
+        self.person_notes.append((name, text))
+
+    def read_inbox(self):
+        out, self.inbox = self.inbox, []
+        return out
+
+    def launch(self, argv, out_path):
+        h = Handle()
+        with open(out_path, "w") as f:
+            f.write(self.stdout)
+        self.launched.append((argv, out_path))
+        self.handles.append(h)
+        return h
+
+    def running_review_units(self):
+        return self.units
+
+    def uid(self, user):
+        return os.getuid()
+
+    def gh_ok(self):
+        return self.gh_good
+
+    def jira_ok(self):
+        return self.jira_good
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.t = [NOW]
+        self.host = FakeHost()
+        self.cfg = review_config.load(os.path.join(self.tmp.name, "none.env"))
+        self.cfg.update(REVIEW_STATE_DIR=self.tmp.name, REVIEW_DRY_RUN=False)
+        self.blocked = False
+        p = mock.patch.object(review_prepare, "prepare", self.fake_prepare)
+        p.start(); self.addCleanup(p.stop)
+        self.runner = self.make_runner()
+
+    def fake_prepare(self, entry, gh, jira, run, root, owner, review_user, **kw):
+        d = os.path.join(root, "r-%d-%s" % (entry.pr, entry.sha[:7]))
+        os.makedirs(os.path.join(d, "out"), exist_ok=True)
+        with open(os.path.join(d, "out", "result.json"), "w") as f:
+            json.dump(result_for(entry.sha, self.blocked), f)
+        return d
+
+    def make_runner(self, host=None):
+        return rr.Runner(host or self.host, self.cfg, now=lambda: self.t[0])
+
+    def want(self, pr=1, sha=SHA, size=10, **kw):
+        """GitHub lists #pr as review-requested at sha."""
+        self.host.gh.prs[(REPO, pr)] = pr_info(sha, size=size, **kw)
+        self.host.gh.req.setdefault(REPO, []).append(
+            {"number": pr, "head_sha": sha, "author": "priyanshu", "draft": False, "base": "master",
+             "size": size, "title": "t"})
+
+    def finish(self, rc=0, i=-1):
+        self.host.handles[i].rc = rc
+
+    def entries(self):
+        return [(e.pr, e.sha, e.status) for e in self.runner.queue.entries()]
+
+    def state(self):
+        with open(os.path.join(self.tmp.name, self.cfg["REVIEW_OWNER"], "runner.json")) as f:
+            return json.load(f)
+
+
+class TestRuns(Base):
+    def test_one_run_at_a_time(self):
+        self.want(1); self.want(2)
+        self.runner.tick()
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+        self.finish()
+        self.runner.tick()                      # run 1 ends, run 2 starts
+        self.assertEqual(len(self.host.launched), 2)
+        self.assertEqual(sorted(s for _, _, s in self.entries()), ["done", "running"])
+
+    def test_running_unit_left_after_restart_blocks_a_new_start(self):
+        self.want(1)
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+        host2 = FakeHost(); host2.gh = self.host.gh; host2.units = 1
+        r2 = self.make_runner(host2)
+        self.assertEqual(self.entries(), [(1, SHA, "queued")])
+        self.assertIsNone(self.state()["current"])
+        r2.tick()
+        self.assertEqual(host2.launched, [])
+        host2.units = 0
+        r2.tick()
+        self.assertEqual(len(host2.launched), 1)
+
+    def test_restart_requeues_running(self):
+        self.want(1)
+        self.runner.tick()
+        self.assertEqual(self.entries()[0][2], "running")
+        self.make_runner(FakeHost())
+        self.assertEqual(self.entries()[0][2], "queued")
+        self.assertIsNone(self.state()["current"])
+
+    def test_clean_posts_comment_and_offers_approval(self):
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.gh.posted, [(REPO, 1, SHA, "COMMENT", "looks fine")])
+        self.assertEqual(self.entries()[0][2], "done")
+        self.assertIn("clean at", self.host.notes[-1])
+        self.assertNotIn("[dry run]", self.host.notes[-1])
+        self.assertIn("%s#1" % REPO, self.runner.offers._load())
+        run_dir = self.state()["current"]
+        self.assertIsNone(run_dir)
+
+    def test_blocked_posts_request_changes_and_blocked_copy(self):
+        self.blocked = True
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.gh.posted[0][3], "REQUEST_CHANGES")
+        self.assertIn("request changes posted", self.host.notes[-1])
+        self.assertEqual(self.runner.offers._load()["%s#1" % REPO]["blockers"], ["Race"])
+
+    def test_review_body_is_written_by_root_outside_out(self):
+        self.want(1)
+        self.runner.tick()
+        run_dir = self.state()["current"]["run_dir"]
+        self.finish(); self.runner.tick()
+        with open(os.path.join(run_dir, "review-body.md")) as f:
+            self.assertEqual(f.read(), "looks fine")
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "out", "review-body.md")))
+        self.assertEqual(self.host.launched[0][1], os.path.join(run_dir, "session.json"))
+
+    def test_head_moved_after_run_posts_nothing_and_requeues(self):
+        self.want(1)
+        self.runner.tick()
+        self.host.gh.prs[(REPO, 1)] = pr_info(SHA2)
+        self.finish(); self.runner.tick()
+        self.assertEqual(self.host.gh.posted, [])
+        self.assertEqual(self.host.notes, [])
+        self.assertEqual(self.entries(), [(1, SHA, "cancelled"), (1, SHA2, "queued")])
+        e = self.runner.queue.entries()[1]
+        self.assertEqual((e.source, e.pushed_at), ("rereview", NOW))
+
+    def test_pr_closed_during_run_is_done_quietly(self):
+        self.want(1)
+        self.runner.tick()
+        self.host.gh.prs[(REPO, 1)] = pr_info(SHA, state="closed")
+        self.finish(); self.runner.tick()
+        self.assertEqual((self.host.gh.posted, self.host.notes), ([], []))
+        self.assertEqual(self.entries()[0][2], "done")
+
+    def test_existing_review_at_sha_is_not_posted_again(self):
+        self.want(1)
+        self.host.gh.reviewed.add((REPO, 1, SHA))
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.gh.posted, [])
+        self.assertEqual(self.entries()[0][2], "done")
+        self.assertEqual(len(self.host.notes), 1)
+
+    def test_dry_run_posts_nothing_and_prefixes_chat(self):
+        self.cfg["REVIEW_DRY_RUN"] = True
+        self.runner = self.make_runner()
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.gh.posted, [])
+        self.assertTrue(self.host.notes[-1].startswith("[dry run] "))
+        self.assertEqual(self.entries()[0][2], "done")
+
+    def test_post_failure_is_a_failed_attempt(self):
+        self.want(1)
+        self.host.gh.post_review = mock.Mock(side_effect=review_github.GitHubError("x"))
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.notes, [])
+        self.assertEqual(self.entries()[0][2], "running")  # retried at once: attempt 2 started
+
+
+class TestFailures(Base):
+    def test_bad_result_retried_once_then_reported(self):
+        self.want(1)
+        self.fake_prepare_orig = self.fake_prepare
+
+        def no_result(entry, gh, jira, run, root, owner, review_user, **kw):
+            d = os.path.join(root, "r-%d" % entry.pr)
+            os.makedirs(os.path.join(d, "out"), exist_ok=True)
+            return d
+        with mock.patch.object(review_prepare, "prepare", no_result):
+            self.runner.tick(); self.finish(); self.runner.tick()   # attempt 1 fails, attempt 2 starts
+            self.assertEqual(self.host.notes, [])
+            self.assertEqual(len(self.host.launched), 2)
+            self.finish(i=-1); self.runner.tick()
+        self.assertEqual(len(self.host.launched), 2)
+        self.assertEqual(self.entries()[0][2], "failed")
+        self.assertEqual(len(self.host.notes), 1)
+        self.assertIn("Review of #1 failed", self.host.notes[0])
+        self.assertIn("result.json", self.host.notes[0])
+
+    def test_timeout_retried_once_then_reported(self):
+        self.want(1)
+        self.runner.tick(); self.finish(rc=124); self.runner.tick()
+        self.assertEqual(len(self.host.launched), 2)
+        self.finish(rc=124); self.runner.tick()
+        self.assertEqual(self.entries()[0][2], "failed")
+        self.assertIn("timeout", self.host.notes[-1])
+
+    def test_unparseable_output_is_failed(self):
+        self.want(1)
+        self.host.stdout = "garbage"
+        self.runner.tick(); self.finish(rc=1); self.runner.tick()
+        self.finish(rc=1); self.runner.tick()
+        self.assertEqual(self.entries()[0][2], "failed")
+
+    def test_prepare_error_counts_as_an_attempt(self):
+        self.want(1)
+        with mock.patch.object(review_prepare, "prepare", side_effect=review_prepare.PrepareError("no")):
+            self.runner.tick(); self.runner.tick()
+        self.assertEqual(self.entries()[0][2], "failed")
+        self.assertIn("could not prepare", self.host.notes[-1])
+        self.assertEqual(self.host.launched, [])
+
+
+class TestPause(Base):
+    def test_signin_pauses_queue_and_notifies_once(self):
+        self.want(1)
+        self.host.stdout = SIGNIN_JSON
+        self.runner.tick(); self.finish(rc=1); self.runner.tick()
+        self.assertEqual(len(self.host.notes), 1)
+        self.assertIn("Claude token was refused", self.host.notes[0])
+        self.assertEqual(self.entries()[0][2], "queued")
+        self.assertEqual(self.state()["pause"]["reason"], "signin")
+        self.t[0] += 60
+        self.runner.tick(); self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+        self.assertEqual(len(self.host.notes), 1)
+
+    def test_usage_message(self):
+        self.want(1)
+        self.host.stdout = USAGE_JSON
+        self.runner.tick(); self.finish(rc=1); self.runner.tick()
+        self.assertIn("usage limit", self.host.notes[0])
+
+    def test_pause_lifts_after_retry_at_and_resumed_is_sent_once(self):
+        self.want(1); self.want(2)
+        self.host.stdout = SIGNIN_JSON
+        self.runner.tick(); self.finish(rc=1); self.runner.tick()
+        self.t[0] += self.cfg["REVIEW_PAUSE_RETRY_SECONDS"]
+        self.host.stdout = OK_JSON
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 2)
+        self.assertIsNone(self.state()["pause"])
+        self.finish(); self.runner.tick()
+        self.assertEqual(self.host.notes.count("Reviews resumed."), 1)
+        self.finish(); self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.notes.count("Reviews resumed."), 1)
+
+    def test_failed_token_check_pauses_and_notifies_once(self):
+        self.want(1)
+        self.host.gh_good = False
+        self.runner.tick(); self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.assertEqual(len(self.host.notes), 1)
+        self.assertIn("set-gh-token.sh", self.host.notes[0])
+        self.t[0] += self.cfg["REVIEW_PAUSE_RETRY_SECONDS"]
+        self.runner.tick()                      # still failing: paused again, not told again
+        self.assertEqual(len(self.host.notes), 1)
+        self.host.gh_good = True
+        self.t[0] += self.cfg["REVIEW_PAUSE_RETRY_SECONDS"]
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+
+    def test_failed_jira_check_pauses(self):
+        self.want(1)
+        self.host.jira_good = False
+        self.runner.tick()
+        self.assertIn("set-jira-token.sh", self.host.notes[0])
+        self.assertEqual(self.host.launched, [])
+
+
+class TestCiWait(Base):
+    def test_waits_for_required_check_then_starts_after_the_wait(self):
+        self.want(1)
+        self.host.gh.checks_by_sha[SHA] = [{"name": "make verify", "state": "in_progress"},
+                                           {"name": "other", "state": "queued"}]
+        self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.t[0] += 600
+        self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.t[0] += self.cfg["REVIEW_CI_WAIT_SECONDS"]
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+
+    def test_unrequired_pending_check_does_not_wait(self):
+        self.want(1)
+        self.host.gh.checks_by_sha[SHA] = [{"name": "other", "state": "queued"}]
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+
+    def test_finished_required_check_does_not_wait(self):
+        self.want(1)
+        self.host.gh.checks_by_sha[SHA] = [{"name": "make verify", "state": "success"}]
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+
+
+class TestInbox(Base):
+    def push(self, pr=7, repo=REPO, who="Priyanshu"):
+        self.host.inbox.append({"kind": "review", "repo": repo, "pr": pr, "from": who})
+        self.runner.tick()
+
+    def refused(self, why):
+        self.assertEqual(self.host.launched, [])
+        self.assertEqual(self.entries(), [])
+        self.assertEqual(len(self.host.person_notes), 1)
+        self.assertEqual(self.host.person_notes[0][0], "Priyanshu")
+        self.assertIn(why, self.host.person_notes[0][1])
+
+    def test_push_is_queued_with_position(self):
+        self.host.gh.prs[(REPO, 7)] = pr_info()
+        self.host.units = 1                     # keep it queued
+        self.push()
+        e = self.runner.queue.entries()[0]
+        self.assertEqual((e.source, e.requested_by, e.pr), ("push", "Priyanshu", 7))
+        self.assertEqual(self.host.person_notes, [("Priyanshu", "Queued #7 for Dhrutiman's agent (position 1)")])
+
+    def test_push_duplicate(self):
+        self.host.gh.prs[(REPO, 7)] = pr_info()
+        self.host.units = 1
+        self.push(); self.push()
+        self.assertIn("already queued", self.host.person_notes[1][1])
+
+    def test_push_request_for_draft_closed_own_or_uncovered_is_refused_with_reason(self):
+        cases = [(pr_info(draft=True), "draft"), (pr_info(state="closed"), "closed"),
+                 (pr_info(merged=True, state="closed"), "merged"),
+                 (pr_info(author="dhrutiweye"), "own PR"), (pr_info(base="stage"), "master")]
+        for info, why in cases:
+            with self.subTest(why=why):
+                self.setUp()
+                self.host.gh.prs[(REPO, 7)] = info
+                self.push()
+                self.refused(why)
+
+    def test_push_for_uncovered_repo_is_refused(self):
+        self.cfg["REVIEW_REPOS"] = [REPO, "WeyeTech/aggregator-nginx-conf"]
+        self.runner = self.make_runner()
+        self.host.gh.prs[("WeyeTech/aggregator-nginx-conf", 7)] = pr_info()
+        self.push(repo="WeyeTech/aggregator-nginx-conf")
+        self.refused("don't review")
+        self.setUp()
+        self.push(repo="WeyeTech/other")
+        self.refused("don't review")
+
+    def test_push_github_error_asks_to_try_again(self):
+        self.host.gh.fail = True
+        self.push()
+        self.assertEqual(self.entries(), [])
+        self.assertIn("try again", self.host.person_notes[0][1])
+
+    def test_unknown_kind_is_dropped(self):
+        self.host.inbox.append({"kind": "weird"})
+        self.runner.tick()
+        self.assertEqual((self.host.notes, self.host.person_notes), ([], []))
+
+    def test_approve_goes_to_offers_and_replies_to_owner(self):
+        self.host.inbox.append({"kind": "approve", "text": "approve 5"})
+        self.runner.tick()
+        self.assertEqual(self.host.notes, ["Nothing waiting for #5."])
+
+    def test_requester_gets_the_link_when_posted(self):
+        self.host.gh.prs[(REPO, 7)] = pr_info()
+        self.push()
+        self.finish(); self.runner.tick()
+        self.assertEqual(self.host.person_notes[-1],
+                         ("Priyanshu", "Dhrutiman's agent reviewed #7: https://github.com/%s/pull/7" % REPO))
+
+    def test_requester_dry_run_text(self):
+        self.cfg["REVIEW_DRY_RUN"] = True
+        self.runner = self.make_runner()
+        self.host.gh.prs[(REPO, 7)] = pr_info()
+        self.push()
+        self.finish(); self.runner.tick()
+        self.assertIn("(dry run)", self.host.person_notes[-1][1])
+        self.assertNotIn("https://", self.host.person_notes[-1][1])
+
+
+class TestPoll(Base):
+    def test_polls_on_first_tick_then_every_poll_interval(self):
+        self.host.units = 1
+        self.want(1)
+        self.runner.tick()
+        self.assertEqual(len(self.entries()), 1)
+        self.want(2)
+        self.t[0] += 60
+        self.runner.tick()
+        self.assertEqual(len(self.entries()), 1)
+        self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
+        self.runner.tick()
+        self.assertEqual(len(self.entries()), 2)
+
+    def test_new_head_of_a_reviewed_pr_is_queued_as_rereview(self):
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.host.gh.req = {}
+        self.host.gh.prs[(REPO, 1)] = pr_info(SHA2)
+        self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
+        self.runner.tick()
+        self.assertEqual(self.entries(), [(1, SHA, "done"), (1, SHA2, "queued")])
+        e = self.runner.queue.entries()[1]
+        self.assertEqual((e.source, e.pushed_at), ("rereview", self.t[0]))
+        self.assertEqual(len(self.host.launched), 1)   # debounced
+
+    def test_closed_pr_is_not_rereviewed(self):
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.host.gh.req = {}
+        self.host.gh.prs[(REPO, 1)] = pr_info(SHA2, state="closed")
+        self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
+        self.runner.tick()
+        self.assertEqual(self.entries(), [(1, SHA, "done")])
+
+    def test_github_error_in_poll_is_retried_next_tick(self):
+        self.host.gh.fail = True
+        self.runner.tick()
+        self.assertEqual(self.entries(), [])
+        self.host.gh.fail = False
+        self.want(1)
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)
+
+    def test_stale_queue_entries_are_pruned_on_start(self):
+        q = self.runner.queue
+        q.offer(rq.Entry(REPO, 9, "old", "github", 1)); q.mark(REPO, 9, "old", "running"); q.mark(REPO, 9, "old", "done")
+        self.t[0] += 31 * 86400
+        self.make_runner()
+        self.assertEqual(self.entries(), [])
+
+
+class TestState(Base):
+    def test_runner_json_is_private(self):
+        self.want(1)
+        self.runner.tick()
+        path = os.path.join(self.tmp.name, self.cfg["REVIEW_OWNER"], "runner.json")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(self.state()["current"]["pr"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

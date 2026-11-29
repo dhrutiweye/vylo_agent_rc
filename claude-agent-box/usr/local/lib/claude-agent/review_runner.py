@@ -1,0 +1,307 @@
+"""The PR review runner: picks up review requests and runs one unattended review at a time. Root service logic.
+
+Runner(host, cfg, now).tick() is called every 30 s by /usr/local/bin/claude-review-runner. One tick drains the inbox
+the chat bridge fills, polls GitHub (every REVIEW_POLL_SECONDS), checks on the running review, and starts the next
+queued one. Only this single thread touches the queue and the offers file.
+
+Trust: the model session holds no GitHub, Jira or LiteLLM credential. It leaves out/result.json; this module reads it
+(review_result), re-checks the PR head and only then posts, as the owner, with commit_id = the head sha that was
+reviewed. In dry run (REVIEW_DRY_RUN) nothing is posted; the would-be review goes to the owner's Chat marked [dry run].
+
+State under <REVIEW_STATE_DIR>/<owner>/: queue.json, offers.json, runner.json
+({last_poll, pause, current, resume_notice, last_pause_reason}), inbox/ (bridge) and runs/ (run folders).
+
+`host` provides: gh, jira, run(argv, stdin=None), notify(text), notify_person(name, text), read_inbox(),
+launch(argv, out_path) -> handle.poll(), running_review_units(), uid(user), gh_ok(), jira_ok().
+Stdlib only.
+"""
+import json
+import logging
+import os
+import time
+
+import review_approve
+import review_github
+import review_prepare
+import review_queue
+import review_result
+import review_session
+
+log = logging.getLogger("claude-review-runner")
+
+NEVER_COVERED = ("aggregator-nginx-conf", "signal-x-console", "we-gitops-k8s")
+REQUIRED_CHECKS = ("checker / validate-pr-label", "Convention checks", "Convention suite requested",
+                   "make verify", "make features")
+PENDING_STATES = ("queued", "in_progress", "pending")
+PRUNE_AGE_S = 30 * 86400
+MAX_ATTEMPTS = 2
+
+PAUSE_TEXT = {
+    "github": "Reviews paused: your GitHub token on the box failed. Ask the admin to run set-gh-token.sh.",
+    "jira": "Reviews paused: your Jira token failed. Ask the admin to run set-jira-token.sh.",
+    "signin": "Reviews paused: the review user's Claude token was refused. Run `claude setup-token`, then ask the "
+              "admin to run set-review-token.sh.",
+    "usage": "Reviews paused: your Claude usage limit was reached. I'll try again in 30 minutes.",
+}
+
+
+class Runner:
+    def __init__(self, host, cfg, now=time.time):
+        self.host, self.cfg, self.now = host, cfg, now
+        self.dry_run = bool(cfg["REVIEW_DRY_RUN"])
+        self.base = os.path.join(cfg["REVIEW_STATE_DIR"], cfg["REVIEW_OWNER"])
+        self.runs_dir = os.path.join(self.base, "runs")
+        for d in (self.base, self.runs_dir):
+            os.makedirs(d, exist_ok=True)
+            os.chmod(d, 0o711)  # the review user walks down to its own run folder
+        self.state_path = os.path.join(self.base, "runner.json")
+        self.covered = [r for r in cfg["REVIEW_REPOS"] if r.split("/", 1)[-1] not in NEVER_COVERED]
+        self.queue = review_queue.Queue(os.path.join(self.base, "queue.json"), now)
+        self.offers = review_approve.Offers(
+            os.path.join(self.base, "offers.json"), now, dry_run=self.dry_run,
+            window_s=cfg["REVIEW_APPROVE_WINDOW_SECONDS"], repos=self.covered, approver=cfg["REVIEW_OWNER_NAME"])
+        self.handle = None
+        self.current_entry = None
+        self.state = self._read_state()
+        self.queue.recover()          # a run the restart cut off is queued again
+        self.state["current"] = None  # and its unit, if still alive, is seen by running_review_units()
+        self.queue.prune(PRUNE_AGE_S)
+        self._save_state()
+
+    # ------------------------------------------------------------------ state
+    def _read_state(self):
+        try:
+            with open(self.state_path) as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                return d
+        except (OSError, ValueError):
+            pass
+        return {"last_poll": None, "pause": None, "current": None}
+
+    def _save_state(self):
+        tmp = self.state_path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(self.state, f, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.state_path)
+
+    # ------------------------------------------------------------------ tick
+    def tick(self):
+        self._drain_inbox()
+        self._poll()
+        self._check_current()
+        self._lift_pause()
+        self._start_next()
+
+    # ------------------------------------------------------------------ 1. inbox
+    def _drain_inbox(self):
+        for msg in self.host.read_inbox():
+            kind = msg.get("kind") if isinstance(msg, dict) else None
+            try:
+                if kind == "approve":
+                    self.host.notify(self.offers.handle(str(msg.get("text", "")), self.host.gh, self.queue))
+                elif kind == "review":
+                    self._push_request(msg)
+                else:
+                    log.warning("inbox: dropped a message of kind %r", kind)
+            except Exception:  # noqa: BLE001 - one bad message must not stop the tick
+                log.exception("inbox: could not handle a %r message", kind)
+
+    def _push_request(self, msg):
+        who, repo = msg.get("from"), str(msg.get("repo", ""))
+        try:
+            n = int(msg.get("pr"))
+        except (TypeError, ValueError):
+            n = None
+        if not who or n is None:
+            log.warning("inbox: review message without a usable from/pr")
+            return
+        owner = self.cfg["REVIEW_OWNER_NAME"]
+
+        def reply(text):
+            self.host.notify_person(who, text)
+
+        if repo not in self.covered:
+            return reply("I don't review %s." % repo)
+        try:
+            pr = self.host.gh.pr(repo, n)
+        except review_github.GitHubError:
+            return reply("Could not check that PR, try again.")
+        if pr["draft"]:
+            return reply("#%d is a draft; ask again when it is ready." % n)
+        if pr["state"] != "open" or pr["merged"]:
+            return reply("#%d is %s." % (n, "merged" if pr["merged"] else "closed"))
+        if pr["author"] == self.cfg["REVIEW_GH_LOGIN"]:
+            return reply("#%d is %s's own PR." % (n, owner))
+        if pr["base"] != "master":
+            return reply("#%d does not target master." % n)
+        result = self.queue.offer(review_queue.Entry(repo, n, pr["head_sha"], "push", pr["size"], requested_by=who))
+        if result == "duplicate":
+            if self.queue.reviewed_sha(repo, n) == pr["head_sha"]:
+                return reply("#%d was already reviewed at its latest commit." % n)
+            return reply("#%d is already queued." % n)
+        reply("Queued #%d for %s's agent (position %d)" % (n, owner, self._position(repo, n)))
+
+    def _position(self, repo, n):
+        queued = sorted((e for e in self.queue.entries() if e.status == "queued"),
+                        key=lambda e: (review_queue.PRIORITY.get(e.source, 9), e.size, e.queued_at))
+        for i, e in enumerate(queued, 1):
+            if (e.repo, e.pr) == (repo, n):
+                return i
+        return len(queued)
+
+    # ------------------------------------------------------------------ 2. poll
+    def _poll(self):
+        last = self.state.get("last_poll")
+        if last is not None and self.now() - last < self.cfg["REVIEW_POLL_SECONDS"]:
+            return
+        try:
+            for repo in self.covered:
+                for p in self.host.gh.requested(repo):
+                    self.queue.offer(review_queue.Entry(repo, p["number"], p["head_sha"], "github", p["size"]))
+            for repo, n, sha in self.queue.open_reviewed():
+                live = self.host.gh.pr(repo, n)
+                if live["state"] != "open" or live["merged"] or live["head_sha"] == sha:
+                    continue
+                self.queue.offer(review_queue.Entry(repo, n, live["head_sha"], "rereview", live["size"],
+                                                    pushed_at=self.now()))
+        except review_github.GitHubError as e:
+            log.warning("poll failed, will retry: %s", e)
+            return
+        self.queue.prune(PRUNE_AGE_S)
+        self.state["last_poll"] = self.now()
+        self._save_state()
+
+    # ------------------------------------------------------------------ 3. running run
+    def _check_current(self):
+        cur = self.state.get("current")
+        if not cur or self.handle is None:
+            return
+        rc = self.handle.poll()
+        if rc is None:
+            return
+        entry, self.current_entry, self.handle = self.current_entry, None, None
+        try:
+            self._finish(entry, cur, rc)
+        finally:
+            self.state["current"] = None
+            self._save_state()
+
+    def _finish(self, entry, cur, rc):
+        try:
+            with open(cur["out_path"], encoding="utf-8", errors="replace") as f:
+                stdout = f.read()
+        except OSError:
+            stdout = ""
+        kind = review_session.classify(rc, stdout)
+        if kind in ("signin", "usage"):
+            self.queue.mark(entry.repo, entry.pr, entry.sha, "queued")
+            return self._pause(kind)
+        if kind in ("failed", "timeout"):
+            return self._fail(entry, "timeout" if kind == "timeout" else "the run reported an error")
+        try:
+            result = review_result.load(cur["run_dir"], self.host.uid(self.cfg["REVIEW_USER"]), entry.sha)
+        except review_result.BadResult as e:
+            return self._fail(entry, "bad result.json (%s)" % e)
+        try:
+            self._publish(entry, cur, result)
+        except review_github.GitHubError:
+            self._fail(entry, "GitHub error")
+
+    def _publish(self, entry, cur, result):
+        repo, n, sha = entry.repo, entry.pr, entry.sha
+        pr = self.host.gh.pr(repo, n)
+        if pr["state"] != "open" or pr["merged"]:
+            self.queue.mark(repo, n, sha, "done")
+            return
+        if pr["head_sha"] != sha:  # the head moved while the reviewer worked: post nothing for the old one
+            self.queue.mark(repo, n, sha, "cancelled")
+            self.queue.offer(review_queue.Entry(repo, n, pr["head_sha"], "rereview", pr["size"],
+                                                pushed_at=self.now()))
+            return
+        event = "REQUEST_CHANGES" if result["verdict"] == "blocked" else "COMMENT"
+        body = review_result.review_body(result)
+        with open(os.path.join(cur["run_dir"], "review-body.md"), "w", encoding="utf-8") as f:
+            f.write(body)
+        if not self.dry_run and not self.host.gh.has_review_at(repo, n, sha):
+            self.host.gh.post_review(repo, n, sha, event, body)
+        self.offers.offer(repo, n, sha, [b["title"] for b in result["blockers"]])
+        self.queue.mark(repo, n, sha, "done")
+        if self.state.pop("resume_notice", None):
+            self.host.notify("Reviews resumed.")
+            self.state.pop("last_pause_reason", None)
+        self.host.notify(review_result.chat_text(entry, pr, result, self.dry_run))
+        if entry.requested_by:
+            if self.dry_run:
+                text = "(dry run) Dhrutiman's agent finished reviewing #%d; nothing was posted." % n
+            else:
+                text = "Dhrutiman's agent reviewed #%d: https://github.com/%s/pull/%d" % (n, repo, n)
+            self.host.notify_person(entry.requested_by, text)
+
+    def _fail(self, entry, reason):
+        live = next((e for e in self.queue.entries()
+                     if (e.repo, e.pr, e.sha) == (entry.repo, entry.pr, entry.sha) and e.status == "running"), None)
+        attempts = live.attempts if live else entry.attempts
+        if attempts < MAX_ATTEMPTS:
+            self.queue.mark(entry.repo, entry.pr, entry.sha, "queued")
+            return
+        self.queue.mark(entry.repo, entry.pr, entry.sha, "failed")
+        self.host.notify("Review of #%d failed: %s" % (entry.pr, reason))
+
+    # ------------------------------------------------------------------ 4. pause
+    def _pause(self, reason):
+        # a repeat of the reason already told about is not told again until a run succeeds
+        told = self.state.get("last_pause_reason") == reason
+        self.state["pause"] = {"reason": reason, "since": self.now(),
+                               "retry_at": self.now() + self.cfg["REVIEW_PAUSE_RETRY_SECONDS"], "notified": True}
+        self.state["last_pause_reason"] = reason
+        self._save_state()
+        if not told:
+            self.host.notify(PAUSE_TEXT[reason])
+
+    def _lift_pause(self):
+        pause = self.state.get("pause")
+        if pause and self.now() >= pause["retry_at"]:
+            self.state["pause"] = None
+            self.state["resume_notice"] = True  # the next successful run says so
+            self._save_state()
+
+    # ------------------------------------------------------------------ 5. start
+    def _start_next(self):
+        if self.state.get("current") or self.state.get("pause") or self.host.running_review_units() > 0:
+            return
+        entry = self.queue.next_ready(self.cfg["REVIEW_DEBOUNCE_SECONDS"])
+        if entry is None:
+            return
+        if not self.host.gh_ok():
+            return self._pause("github")
+        if not self.host.jira_ok():
+            return self._pause("jira")
+        if self._waiting_for_ci(entry):
+            return
+        self.queue.mark(entry.repo, entry.pr, entry.sha, "running")
+        try:
+            run_dir = review_prepare.prepare(entry, self.host.gh, self.host.jira, self.host.run, self.runs_dir,
+                                             self.cfg["REVIEW_OWNER"], self.cfg["REVIEW_USER"])
+        except review_prepare.PrepareError:
+            return self._fail(entry, "could not prepare inputs")
+        except review_github.GitHubError:
+            return self._fail(entry, "GitHub error")
+        out_path = os.path.join(run_dir, "session.json")
+        argv = review_session.launch_argv(run_dir, entry, self.cfg)
+        self.handle = self.host.launch(argv, out_path)
+        self.current_entry = entry
+        self.state["current"] = {"repo": entry.repo, "pr": entry.pr, "sha": entry.sha, "run_dir": run_dir,
+                                 "out_path": out_path, "started_at": self.now()}
+        self._save_state()
+
+    def _waiting_for_ci(self, entry):
+        if self.now() - entry.queued_at >= self.cfg["REVIEW_CI_WAIT_SECONDS"]:
+            return False
+        try:
+            checks = self.host.gh.checks(entry.repo, entry.sha)
+        except review_github.GitHubError:
+            return False
+        return any(c["name"] in REQUIRED_CHECKS and c["state"] in PENDING_STATES for c in checks)

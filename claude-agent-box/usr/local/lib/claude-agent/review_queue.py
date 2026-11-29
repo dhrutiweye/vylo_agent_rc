@@ -105,6 +105,15 @@ class Queue:
                 e.status = "queued"
         self._save(entries)
 
+    def prune(self, max_age_s):
+        """Forget done, failed and cancelled entries queued more than max_age_s ago."""
+        entries = self._load()
+        now = self.now()
+        kept = [e for e in entries
+                if e.status in ACTIVE or e.queued_at is None or now - e.queued_at <= max_age_s]
+        if len(kept) != len(entries):
+            self._save(kept)
+
     # ------------------------------------------------------------------ questions
     def next_ready(self, debounce_s):
         entries = self._load()

@@ -148,3 +148,22 @@ class TestQueue(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPrune(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.t = [NOW]
+        self.q = rq.Queue(os.path.join(self.tmp.name, "queue.json"), now=lambda: self.t[0])
+
+    def test_prune_drops_old_finished_entries_only(self):
+        for pr, status in ((1, "done"), (2, "failed"), (3, "cancelled"), (4, "queued"), (5, "done")):
+            if pr == 5:
+                self.t[0] = NOW + 40 * 86400  # newer than the cut
+            self.q.offer(entry(pr=pr))
+            if status != "queued":
+                self.q.mark("WeyeTech/voiceLog", pr, "a", "running")
+                self.q.mark("WeyeTech/voiceLog", pr, "a", status)
+        self.t[0] = NOW + 45 * 86400
+        self.q.prune(30 * 86400)
+        self.assertEqual(sorted(e.pr for e in self.q.entries()), [4, 5])
