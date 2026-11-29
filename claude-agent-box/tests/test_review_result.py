@@ -114,6 +114,21 @@ class TestLoad(unittest.TestCase):
         self.write(good(blockers=[{"title": "t"}], verdict="blocked")); self.refused()
         self.write(good(contract={"breaking": [], "additive": []})); self.refused()
 
+    def test_missing_out_dir_is_refused(self):
+        os.rmdir(os.path.join(self.run, "out")) if not os.path.exists(self.path) else None
+        self.refused("out folder")
+
+    def test_open_user_dir_failure_is_refused(self):
+        self.write(good())
+        orig = rr.agent_outbox.open_user_dir
+        rr.agent_outbox.open_user_dir = lambda *a, **k: (_ for _ in ()).throw(PermissionError("x"))
+        self.addCleanup(setattr, rr.agent_outbox, "open_user_dir", orig)
+        self.refused("out folder")
+
+    def test_non_string_sha_is_refused(self):
+        self.write(good(sha=123))
+        self.refused("sha")
+
     def test_reason_never_carries_file_content(self):
         self.write(good(sneaky="SECRET-TOKEN"))
         with self.assertRaises(rr.BadResult) as cm:
@@ -196,6 +211,14 @@ class TestChatText(unittest.TestCase):
         self.assertLessEqual(len(out), 3000)
         self.assertTrue(out.endswith('If a blocker is wrong, reply "approve 749".'))
 
+    def test_long_reason_cannot_push_out_the_reply_sentence(self):
+        out = rr.chat_text(entry(), PR, good(not_run_reason="r" * 5000), False)
+        self.assertLessEqual(len(out), 3000)
+        self.assertTrue(out.endswith('Reply "approve 749".'))
+        out = rr.chat_text(entry(), {"title": "t", "author": "a" * 5000}, good(not_run_reason="r" * 5000), True)
+        self.assertLessEqual(len(out), 3000)
+        self.assertTrue(out.endswith(" Would post: COMMENT."))
+
     def test_dry_run_copy(self):
         clean = rr.chat_text(entry(), PR, good(), True)
         self.assertTrue(clean.startswith("[dry run] #749 "))
@@ -233,9 +256,17 @@ class TestUnattendedDoc(unittest.TestCase):
         self.assertIn("Review could not complete", self.md)
 
     def test_an_example_in_the_doc_passes_the_validator(self):
-        m = re.search(r"```json\n(.*?)```", self.md, re.S)
-        self.assertIsNotNone(m)
-        rr._validate(json.loads(m.group(1)), json.loads(m.group(1))["sha"])
+        blocks = re.findall(r"```json\n(.*?)```", self.md, re.S)
+        self.assertGreaterEqual(len(blocks), 2)
+        for b in blocks:
+            obj = json.loads(b)
+            rr._validate(obj, obj["sha"])
+
+    def test_fallback_example_is_the_could_not_complete_result(self):
+        obj = json.loads(re.findall(r"```json\n(.*?)```", self.md, re.S)[-1])
+        self.assertEqual(obj["verdict"], "blocked")
+        self.assertEqual(obj["blockers"][0]["title"], "Review could not complete")
+        self.assertEqual((obj["decisions"], obj["suggestions"]), ([], []))
 
 
 if __name__ == "__main__":

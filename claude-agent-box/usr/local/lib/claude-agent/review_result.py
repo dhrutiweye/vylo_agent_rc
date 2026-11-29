@@ -136,9 +136,10 @@ def chat_text(entry, pr, result, dry_run):
         items = [(_one_line(d["title"]), _one_line(d["question"])) for d in result["decisions"]]
         tail = ' Approving merges it. Reply "approve %d".' % n
         post = "COMMENT"
-        reason = "run on stack" if result["ran_on_stack"] else "NOT run: %s" % _one_line(result["not_run_reason"])
+        reason = ("run on stack" if result["ran_on_stack"]
+                  else "NOT run: %s" % _one_line(result["not_run_reason"])[:200])
         title = _one_line(pr.get("title", ""))[:200]
-        head = "#%d %s by %s — clean at %s (%s)." % (n, title, _one_line(pr.get("author", "")), sha7, reason)
+        head = "#%d %s by %s — clean at %s (%s)." % (n, title, _one_line(pr.get("author", ""))[:200], sha7, reason)
     prefix = "[dry run] " if dry_run else ""
     suffix = " Would post: %s." % post if dry_run else ""
 
