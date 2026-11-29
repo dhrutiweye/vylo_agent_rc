@@ -8,7 +8,7 @@ import json
 import urllib.parse
 
 PR_VIEW_FIELDS = ("title,body,author,baseRefName,headRefName,headRefOid,files,additions,deletions,labels,"
-                  "reviewRequests,state,reviews")
+                  "state,reviews")  # no reviewRequests: a fine-grained token cannot read team reviewers
 EVENTS = ("COMMENT", "REQUEST_CHANGES", "APPROVE")
 
 

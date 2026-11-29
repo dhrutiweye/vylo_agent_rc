@@ -460,9 +460,11 @@ class Runner:
         try:
             run_dir = review_prepare.prepare(entry, self.host.gh, self.host.jira, self.host.run, self.runs_dir,
                                              self.cfg["REVIEW_OWNER"], self.cfg["REVIEW_USER"])
-        except review_prepare.PrepareError:
+        except review_prepare.PrepareError as e:
+            log.warning("review of #%d: could not prepare inputs: %s", entry.pr, e)
             return self._fail(entry, "could not prepare inputs")
-        except review_github.GitHubError:
+        except review_github.GitHubError as e:
+            log.warning("review of #%d: GitHub error while preparing: %s", entry.pr, e)
             return self._fail(entry, "GitHub error")
         except Exception:  # noqa: BLE001 - never leave the entry running
             log.exception("review of #%d: internal error while preparing", entry.pr)

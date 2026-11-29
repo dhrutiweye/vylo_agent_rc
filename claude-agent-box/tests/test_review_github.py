@@ -113,7 +113,7 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(argv[:6], ["gh", "pr", "view", "7", "--repo", REPO])
         self.assertEqual(argv[6], "--json")
         self.assertEqual(argv[7], "title,body,author,baseRefName,headRefName,headRefOid,files,additions,"
-                                  "deletions,labels,reviewRequests,state,reviews")
+                                  "deletions,labels,state,reviews")
 
     def test_pr_view_bad_answer_raises_GitHubError(self):
         gh = rg.GitHub(lambda argv, stdin=None: (0, "nope"), OWNER)
