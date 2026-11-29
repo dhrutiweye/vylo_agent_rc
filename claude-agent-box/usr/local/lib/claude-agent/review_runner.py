@@ -18,6 +18,10 @@ Stdlib only.
 import json
 import logging
 import os
+import re
+import shutil
+import stat
+import subprocess
 import time
 
 import review_approve
@@ -35,6 +39,10 @@ REQUIRED_CHECKS = ("checker / validate-pr-label", "Convention checks", "Conventi
 PENDING_STATES = ("queued", "in_progress", "pending")
 PRUNE_AGE_S = 30 * 86400
 MAX_ATTEMPTS = 2
+MAX_INBOX_BYTES = 16384
+RUN_DIR_NAME = re.compile(r"^[A-Za-z0-9_.-]+-\d+-[0-9a-f]{7}$")
+UNIT_PREFIX = "claude-review-"
+MANY_UNITS = 99  # "assume busy": returned when systemctl cannot be asked
 
 PAUSE_TEXT = {
     "github": "Reviews paused: your GitHub token on the box failed. Ask the admin to run set-gh-token.sh.",
@@ -43,6 +51,78 @@ PAUSE_TEXT = {
               "admin to run set-review-token.sh.",
     "usage": "Reviews paused: your Claude usage limit was reached. I'll try again in 30 minutes.",
 }
+
+
+def count_review_units(text, review_user):
+    """Run units in `systemctl list-units --plain --no-legend` output: claude-review-<user>.<pr>.<ts>.service, the
+    shape review_session.launch_argv uses. Other claude-review-* units (the runner itself) do not count."""
+    n = 0
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts or not parts[0].startswith(UNIT_PREFIX):
+            continue
+        stem = parts[0][len(UNIT_PREFIX):]
+        if stem.endswith(".service"):
+            stem = stem[:-len(".service")]
+        f = stem.split(".")
+        if len(f) == 3 and f[0] == review_user and f[1].isdigit() and f[2].isdigit():
+            n += 1
+    return n
+
+
+def running_review_units(review_user, run=subprocess.run):
+    """How many review runs are alive, also ones started before the runner restarted. If systemctl cannot be
+    asked, a large number: no new run starts."""
+    try:
+        r = run(["systemctl", "list-units", "--type=service", "--state=active,activating,deactivating",
+                 "--no-legend", "--plain", UNIT_PREFIX + "*"], capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return MANY_UNITS
+    if r.returncode != 0:
+        return MANY_UNITS
+    return count_review_units(r.stdout, review_user)
+
+
+def read_inbox_dir(inbox_dir):
+    """Read and delete the bridge's message files. Only plain files of at most 16 KB are read (no symlinks); a
+    symlink, an oversized or an unreadable file is deleted unread, anything else (a directory, a pipe) is skipped."""
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(inbox_dir) if n.endswith(".json"))
+    except OSError:
+        return out
+    for name in names:
+        path = os.path.join(inbox_dir, name)
+        data = None
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            if os.path.islink(path):
+                _unlink(path)
+            continue
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            continue
+        with os.fdopen(fd, "rb") as f:
+            if st.st_size <= MAX_INBOX_BYTES:
+                data = f.read(MAX_INBOX_BYTES + 1)
+        _unlink(path)
+        if data is None:
+            log.warning("inbox: dropped oversized %s", name)
+            continue
+        try:
+            out.append(json.loads(data))
+        except ValueError:
+            log.warning("inbox: dropped unreadable %s", name)
+    return out
+
+
+def _unlink(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 class Runner:
@@ -65,7 +145,7 @@ class Runner:
         self.state = self._read_state()
         self.queue.recover()          # a run the restart cut off is queued again
         self.state["current"] = None  # and its unit, if still alive, is seen by running_review_units()
-        self.queue.prune(PRUNE_AGE_S)
+        self._prune()
         self._save_state()
 
     # ------------------------------------------------------------------ state
@@ -86,6 +166,27 @@ class Runner:
             json.dump(self.state, f, indent=2)
         os.chmod(tmp, 0o600)
         os.replace(tmp, self.state_path)
+
+    # ------------------------------------------------------------------ run folders
+    def _run_dir_ok(self, path):
+        """A real directory (not a link) directly under runs/ with the <name>-<pr>-<sha7> shape."""
+        return (os.path.dirname(os.path.abspath(path)) == os.path.abspath(self.runs_dir)
+                and RUN_DIR_NAME.match(os.path.basename(path)) is not None
+                and not os.path.islink(path) and os.path.isdir(path))
+
+    def _remove_inputs(self, run_dir):
+        """The run is over: the source tree and inputs go; out/, review-body.md and session.json stay."""
+        if not self._run_dir_ok(run_dir):
+            return
+        inp = os.path.join(run_dir, "in")
+        if os.path.isdir(inp) and not os.path.islink(inp):
+            shutil.rmtree(inp, ignore_errors=True)
+
+    def _prune(self):
+        for e in self.queue.prune(PRUNE_AGE_S):
+            path = os.path.join(self.runs_dir, "%s-%d-%s" % (e.repo.split("/", 1)[-1], e.pr, e.sha[:7]))
+            if self._run_dir_ok(path):
+                shutil.rmtree(path, ignore_errors=True)
 
     # ------------------------------------------------------------------ tick
     def tick(self):
@@ -161,16 +262,20 @@ class Runner:
             for repo in self.covered:
                 for p in self.host.gh.requested(repo):
                     self.queue.offer(review_queue.Entry(repo, p["number"], p["head_sha"], "github", p["size"]))
-            for repo, n, sha in self.queue.open_reviewed():
-                live = self.host.gh.pr(repo, n)
-                if live["state"] != "open" or live["merged"] or live["head_sha"] == sha:
-                    continue
-                self.queue.offer(review_queue.Entry(repo, n, live["head_sha"], "rereview", live["size"],
-                                                    pushed_at=self.now()))
         except review_github.GitHubError as e:
             log.warning("poll failed, will retry: %s", e)
             return
-        self.queue.prune(PRUNE_AGE_S)
+        for repo, n, sha in self.queue.open_reviewed():
+            try:
+                live = self.host.gh.pr(repo, n)
+            except review_github.GitHubError as e:  # skip this PR; the next poll looks again
+                log.warning("poll: could not read %s#%d: %s", repo, n, e)
+                continue
+            if live["state"] != "open" or live["merged"] or live["head_sha"] == sha:
+                continue
+            self.queue.offer(review_queue.Entry(repo, n, live["head_sha"], "rereview", live["size"],
+                                                pushed_at=self.now()))
+        self._prune()
         self.state["last_poll"] = self.now()
         self._save_state()
 
@@ -185,7 +290,11 @@ class Runner:
         entry, self.current_entry, self.handle = self.current_entry, None, None
         try:
             self._finish(entry, cur, rc)
+        except Exception:  # noqa: BLE001 - never leave the entry running
+            log.exception("review of #%d: internal error", entry.pr)
+            self._fail(entry, "internal error")
         finally:
+            self._remove_inputs(cur["run_dir"])
             self.state["current"] = None
             self._save_state()
 
@@ -219,7 +328,7 @@ class Runner:
         if pr["head_sha"] != sha:  # the head moved while the reviewer worked: post nothing for the old one
             self.queue.mark(repo, n, sha, "cancelled")
             self.queue.offer(review_queue.Entry(repo, n, pr["head_sha"], "rereview", pr["size"],
-                                                pushed_at=self.now()))
+                                                requested_by=entry.requested_by, pushed_at=self.now()))
             return
         event = "REQUEST_CHANGES" if result["verdict"] == "blocked" else "COMMENT"
         body = review_result.review_body(result)
@@ -243,7 +352,9 @@ class Runner:
     def _fail(self, entry, reason):
         live = next((e for e in self.queue.entries()
                      if (e.repo, e.pr, e.sha) == (entry.repo, entry.pr, entry.sha) and e.status == "running"), None)
-        attempts = live.attempts if live else entry.attempts
+        if live is None:  # already ended some other way: nothing to retry or report
+            return
+        attempts = live.attempts
         if attempts < MAX_ATTEMPTS:
             self.queue.mark(entry.repo, entry.pr, entry.sha, "queued")
             return
@@ -289,9 +400,17 @@ class Runner:
             return self._fail(entry, "could not prepare inputs")
         except review_github.GitHubError:
             return self._fail(entry, "GitHub error")
+        except Exception:  # noqa: BLE001 - never leave the entry running
+            log.exception("review of #%d: internal error while preparing", entry.pr)
+            return self._fail(entry, "internal error")
         out_path = os.path.join(run_dir, "session.json")
-        argv = review_session.launch_argv(run_dir, entry, self.cfg)
-        self.handle = self.host.launch(argv, out_path)
+        try:
+            argv = review_session.launch_argv(run_dir, entry, self.cfg)
+            self.handle = self.host.launch(argv, out_path)
+        except Exception:  # noqa: BLE001
+            log.exception("review of #%d: internal error while starting", entry.pr)
+            self.handle = None
+            return self._fail(entry, "internal error")
         self.current_entry = entry
         self.state["current"] = {"repo": entry.repo, "pr": entry.pr, "sha": entry.sha, "run_dir": run_dir,
                                  "out_path": out_path, "started_at": self.now()}

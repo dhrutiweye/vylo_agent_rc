@@ -139,6 +139,7 @@ class Base(unittest.TestCase):
         self.cfg = review_config.load(os.path.join(self.tmp.name, "none.env"))
         self.cfg.update(REVIEW_STATE_DIR=self.tmp.name, REVIEW_DRY_RUN=False)
         self.blocked = False
+        self.body_blocked = False
         p = mock.patch.object(review_prepare, "prepare", self.fake_prepare)
         p.start(); self.addCleanup(p.stop)
         self.runner = self.make_runner()
@@ -146,8 +147,13 @@ class Base(unittest.TestCase):
     def fake_prepare(self, entry, gh, jira, run, root, owner, review_user, **kw):
         d = os.path.join(root, "r-%d-%s" % (entry.pr, entry.sha[:7]))
         os.makedirs(os.path.join(d, "out"), exist_ok=True)
+        os.makedirs(os.path.join(d, "in", "src"), exist_ok=True)
+        with open(os.path.join(d, "in", "src", "x.java"), "w") as f:
+            f.write("code")
         with open(os.path.join(d, "out", "result.json"), "w") as f:
             json.dump(result_for(entry.sha, self.blocked), f)
+        if self.body_blocked:
+            os.makedirs(os.path.join(d, "review-body.md"), exist_ok=True)
         return d
 
     def make_runner(self, host=None):
@@ -244,6 +250,14 @@ class TestRuns(Base):
         e = self.runner.queue.entries()[1]
         self.assertEqual((e.source, e.pushed_at), ("rereview", NOW))
 
+    def test_head_moved_keeps_the_requester(self):
+        self.host.gh.prs[(REPO, 7)] = pr_info()
+        self.host.inbox.append({"kind": "review", "repo": REPO, "pr": 7, "from": "Priyanshu"})
+        self.runner.tick()
+        self.host.gh.prs[(REPO, 7)] = pr_info(SHA2)
+        self.finish(); self.runner.tick()
+        self.assertEqual(self.runner.queue.entries()[1].requested_by, "Priyanshu")
+
     def test_pr_closed_during_run_is_done_quietly(self):
         self.want(1)
         self.runner.tick()
@@ -275,6 +289,115 @@ class TestRuns(Base):
         self.runner.tick(); self.finish(); self.runner.tick()
         self.assertEqual(self.host.notes, [])
         self.assertEqual(self.entries()[0][2], "running")  # retried at once: attempt 2 started
+
+
+class TestStalls(Base):
+    def two(self):
+        self.want(1); self.want(2)
+
+    def test_launch_error_is_retried_then_failed_and_queue_moves_on(self):
+        self.two()
+        real = self.host.launch
+        calls = []
+
+        def launch(argv, out_path):
+            calls.append(out_path)
+            if len(calls) <= 2:
+                raise OSError("no fork")
+            return real(argv, out_path)
+        self.host.launch = launch
+        self.runner.tick(); self.runner.tick()
+        self.assertEqual(self.entries()[0][2], "failed")
+        self.assertIn("internal error", self.host.notes[-1])
+        self.runner.tick()
+        self.assertEqual(self.entries()[1][2], "running")
+
+    def test_post_error_is_retried_then_failed_and_queue_moves_on(self):
+        self.two()
+        self.body_blocked = True                # review-body.md cannot be written
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.finish(); self.runner.tick()
+        self.assertEqual(self.entries()[0][2], "failed")
+        self.assertIn("internal error", self.host.notes[-1])
+        self.body_blocked = False
+        self.runner.tick()
+        self.assertEqual(self.entries()[1][2], "running")
+
+
+class TestRunFolders(Base):
+    def test_inputs_are_removed_when_a_run_ends_but_out_stays(self):
+        self.want(1)
+        self.runner.tick()
+        run_dir = self.state()["current"]["run_dir"]
+        self.assertTrue(os.path.isdir(os.path.join(run_dir, "in", "src")))
+        self.finish(); self.runner.tick()
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "in")))
+        for keep in ("out/result.json", "review-body.md", "session.json"):
+            self.assertTrue(os.path.exists(os.path.join(run_dir, keep)), keep)
+
+    def test_pruned_entries_lose_their_whole_run_folder(self):
+        q = self.runner.queue
+        q.offer(rq.Entry(REPO, 9, SHA, "github", 1)); q.mark(REPO, 9, SHA, "running"); q.mark(REPO, 9, SHA, "done")
+        mine = os.path.join(self.runner.runs_dir, "voiceLog-9-" + SHA[:7])
+        other = os.path.join(self.runner.runs_dir, "voiceLog-10-" + SHA[:7])
+        for d in (mine, other):
+            os.makedirs(os.path.join(d, "out"))
+        self.t[0] += 31 * 86400
+        self.make_runner()
+        self.assertFalse(os.path.exists(mine))
+        self.assertTrue(os.path.exists(other))
+
+    def test_prune_does_not_follow_a_symlinked_run_folder(self):
+        target = os.path.join(self.tmp.name, "precious"); os.makedirs(target)
+        q = self.runner.queue
+        q.offer(rq.Entry(REPO, 9, SHA, "github", 1)); q.mark(REPO, 9, SHA, "running"); q.mark(REPO, 9, SHA, "done")
+        os.symlink(target, os.path.join(self.runner.runs_dir, "voiceLog-9-" + SHA[:7]))
+        self.t[0] += 31 * 86400
+        self.make_runner()
+        self.assertTrue(os.path.isdir(target))
+
+
+class TestUnitsAndInbox(unittest.TestCase):
+    LIST = ("claude-review-runner.service loaded active running Vylo PR review runner\n"
+            "claude-review-dhrutiman-review.749.1700000000.service loaded active running run\n"
+            "claude-job-priya.x.1.service loaded active running job\n"
+            "claude-review-other-user.5.1.service loaded active running run\n")
+
+    def test_only_run_units_of_the_review_user_count(self):
+        self.assertEqual(rr.count_review_units(self.LIST, "dhrutiman-review"), 1)
+        self.assertEqual(rr.count_review_units(self.LIST.split("\n", 1)[0], "dhrutiman-review"), 0)
+        self.assertEqual(rr.count_review_units("", "dhrutiman-review"), 0)
+
+    def test_systemctl_failure_means_busy(self):
+        def run(argv, **kw):
+            return mock.Mock(returncode=1, stdout="")
+        self.assertGreater(rr.running_review_units("dhrutiman-review", run=run), 0)
+        self.assertGreater(rr.running_review_units("u", run=mock.Mock(side_effect=OSError())), 0)
+
+    def test_systemctl_output_is_counted_and_asks_for_deactivating(self):
+        seen = []
+
+        def run(argv, **kw):
+            seen.append(argv)
+            return mock.Mock(returncode=0, stdout=self.LIST)
+        self.assertEqual(rr.running_review_units("dhrutiman-review", run=run), 1)
+        self.assertIn("--state=active,activating,deactivating", seen[0])
+
+    def test_inbox_reads_small_files_and_drops_links_and_big_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            secret = os.path.join(d, "secret.txt")
+            with open(secret, "w") as f:
+                f.write('{"kind": "approve", "text": "x"}')
+            with open(os.path.join(d, "a.json"), "w") as f:
+                f.write('{"kind": "review"}')
+            os.symlink(secret, os.path.join(d, "b.json"))
+            with open(os.path.join(d, "c.json"), "w") as f:
+                f.write(" " * (rr.MAX_INBOX_BYTES + 1))
+            with open(os.path.join(d, "d.json"), "w") as f:
+                f.write("not json")
+            os.mkdir(os.path.join(d, "e.json"))
+            self.assertEqual(rr.read_inbox_dir(d), [{"kind": "review"}])
+            self.assertEqual(sorted(os.listdir(d)), ["e.json", "secret.txt"])
 
 
 class TestFailures(Base):
@@ -519,6 +642,23 @@ class TestPoll(Base):
         self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
         self.runner.tick()
         self.assertEqual(self.entries(), [(1, SHA, "done")])
+
+    def test_one_pr_failing_in_the_rereview_loop_does_not_stop_the_poll(self):
+        self.want(1); self.want(2)
+        self.runner.tick(); self.finish(); self.runner.tick(); self.finish(); self.runner.tick()
+        self.host.gh.req = {}
+        real = self.host.gh.pr
+
+        def pr(repo, n):
+            if n == 1:
+                raise review_github.GitHubError("x")
+            return real(repo, n)
+        self.host.gh.pr = pr
+        self.host.gh.prs[(REPO, 2)] = pr_info(SHA2)
+        self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
+        self.runner.tick()
+        self.assertIn((2, SHA2, "queued"), self.entries())
+        self.assertEqual(self.state()["last_poll"], self.t[0])
 
     def test_github_error_in_poll_is_retried_next_tick(self):
         self.host.gh.fail = True

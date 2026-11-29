@@ -22,7 +22,6 @@ import review_runner  # noqa: E402
 
 log = logging.getLogger("claude-review-runner")
 PEOPLE = os.environ.get("PEOPLE_FILE", "/etc/claude-agent/people.json")
-UNIT_PREFIX = "claude-review-"
 
 
 class SystemHost:
@@ -87,23 +86,7 @@ class SystemHost:
 
     # ------------------------------------------------------------------ inbox, runs, units
     def read_inbox(self):
-        out = []
-        try:
-            names = sorted(n for n in os.listdir(self.inbox_dir) if n.endswith(".json"))
-        except OSError:
-            return out
-        for name in names:
-            path = os.path.join(self.inbox_dir, name)
-            try:
-                with open(path) as f:
-                    out.append(json.load(f))
-            except (OSError, ValueError):
-                log.warning("inbox: dropped unreadable %s", name)
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-        return out
+        return review_runner.read_inbox_dir(self.inbox_dir)
 
     def launch(self, argv, out_path):
         # a file, not a pipe: Claude's JSON can be bigger than the pipe buffer and the unit would block
@@ -113,9 +96,7 @@ class SystemHost:
             return subprocess.Popen(argv, stdout=out, stderr=subprocess.DEVNULL, cwd="/")
 
     def running_review_units(self):
-        r = subprocess.run(["systemctl", "list-units", "--type=service", "--state=active,activating", "--no-legend",
-                            "--plain", UNIT_PREFIX + "*"], capture_output=True, text=True)
-        return sum(1 for line in r.stdout.splitlines() if line.split() and line.split()[0].startswith(UNIT_PREFIX))
+        return review_runner.running_review_units(self.cfg["REVIEW_USER"])
 
     def uid(self, user):
         return pwd.getpwnam(user).pw_uid

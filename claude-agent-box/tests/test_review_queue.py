@@ -146,10 +146,6 @@ class TestQueue(unittest.TestCase):
         self.assertEqual(self.q.entries(), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestPrune(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
@@ -167,3 +163,7 @@ class TestPrune(unittest.TestCase):
         self.t[0] = NOW + 45 * 86400
         self.q.prune(30 * 86400)
         self.assertEqual(sorted(e.pr for e in self.q.entries()), [4, 5])
+
+
+if __name__ == "__main__":
+    unittest.main()
