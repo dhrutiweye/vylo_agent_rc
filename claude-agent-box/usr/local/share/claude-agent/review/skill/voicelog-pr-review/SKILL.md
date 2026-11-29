@@ -149,7 +149,7 @@ Bring the PR up on the local stack. Read `references/local-stack.md` first; it h
 commands and every trap hit so far (full disk, zsh word splitting, stale core jar, Colima).
 
 ```bash
-S=~/.claude/skills/voicelog-pr-review/scripts
+S=/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts
 $S/pr-stack.sh up <N>            # add --full only if the PR touches upload → transcript → summary
 $S/login.sh pr<N>-a@example.test "$SCRATCH/jwt-a"     # an individual user; make a second for cross-user checks
 PICK=data.<field> $S/api.sh "$SCRATCH/jwt-a" GET /api/v1/<endpoint>

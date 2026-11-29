@@ -14,7 +14,9 @@ USAGE_TEXT = ("session limit", "usage limit", "hit your", "request rejected (429
 
 
 def launch_argv(run_dir, entry, limits):
-    """`limits` is the runner config (REVIEW_USER, REVIEW_MEMORY_MAX, REVIEW_RUN_TIMEOUT_SECONDS, REVIEW_MAX_TURNS).
+    """`limits` is the runner config (REVIEW_USER, REVIEW_OWNER, REVIEW_STATE_DIR, REVIEW_MEMORY_MAX, REVIEW_RUN_TIMEOUT_SECONDS, REVIEW_MAX_TURNS).
+    The token is root-only at <REVIEW_STATE_DIR>/<owner>/review-token and reaches review-exec as a systemd credential
+    (LoadCredential), never through the review user's home or any argv.
     --pipe forwards the unit's stdio, so Claude's JSON reaches the runner's stdout."""
     user = limits["REVIEW_USER"]
     home = "/home/" + user
@@ -26,7 +28,8 @@ def launch_argv(run_dir, entry, limits):
     cmd = ["systemd-run", "--wait", "--collect", "--quiet", "--pipe", "--unit", unit, "--uid", user, "--gid", user,
            "--slice", "claudeagents.slice", "--working-directory", run_dir + "/in/src",
            "-p", "MemoryMax=" + str(limits["REVIEW_MEMORY_MAX"]), "-p", "RuntimeMaxSec=%d" % (timeout + 60),
-           "-p", "Nice=10", "-p", "IOWeight=50"]
+           "-p", "Nice=10", "-p", "IOWeight=50",
+           "-p", "LoadCredential=review-token:%s/%s/review-token" % (limits["REVIEW_STATE_DIR"], limits["REVIEW_OWNER"])]
     for e in env:
         cmd += ["--setenv", e]
     return cmd + ["/usr/local/bin/review-exec"]

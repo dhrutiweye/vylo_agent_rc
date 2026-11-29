@@ -27,7 +27,9 @@ head, window and confirm checks.**
   to GitHub, Jira or Confluence from a review session. The runner posts the review text from `result.json` itself.
 - `gh pr review --approve` stays denied for every model session on the box, review sessions and colleagues' agents
   alike.
-- The review session holds no GitHub, Jira or LiteLLM credential. Its only secret is its own Claude token.
+- The review session holds no GitHub, Jira or LiteLLM credential. Its only secret is its own Claude token, stored
+  root-only under `/var/lib/claude-review/<owner>/` and handed to the unit as a systemd credential. Root never writes
+  into or trusts anything under the review user's home, and the skill is read from the root-owned `/usr/local/share`.
 - `REVIEW_DRY_RUN=1` is the default: nothing is posted to GitHub, and the would-be review goes to the owner's Chat
   marked `[dry run]`.
 
@@ -53,6 +55,9 @@ head, window and confirm checks.**
 
 ### Verify at rollout
 
+- `systemd-run -p LoadCredential=` works for transient units on the box's systemd version (`systemctl --version`;
+  Task 11). The review token is kept root-only in the runner's state folder and delivered this way. Fallback if it
+  does not: the runner passes the token on the unit's stdin.
 - A request-changes review from the reviewer account blocks the merge on `master` (standard GitHub behaviour, not yet
   checked on this repo).
 - `notify-me` delivers while Claude is signed out.

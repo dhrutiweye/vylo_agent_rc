@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "usr", "local", "lib", "claude-agent
 import review_session as rs  # noqa: E402
 
 SHA = "abcdef1234567890abcdef1234567890abcdef12"
-LIMITS = {"REVIEW_USER": "dhrutiman-review", "REVIEW_MEMORY_MAX": "2G", "REVIEW_RUN_TIMEOUT_SECONDS": 900, "REVIEW_MAX_TURNS": 40}
+LIMITS = {"REVIEW_USER": "dhrutiman-review", "REVIEW_OWNER": "dhrutiman", "REVIEW_STATE_DIR": "/var/lib/claude-review", "REVIEW_MEMORY_MAX": "2G", "REVIEW_RUN_TIMEOUT_SECONDS": 900, "REVIEW_MAX_TURNS": 40}
 
 
 class Entry:
@@ -80,7 +80,8 @@ class TestLaunchArgv(unittest.TestCase):
         self.assertEqual(argv[argv.index("--slice") + 1], "claudeagents.slice")
         self.assertEqual(argv[argv.index("--working-directory") + 1], "/srv/runs/x-749-abcdef1/in/src")
         props = [argv[i + 1] for i, a in enumerate(argv) if a == "-p"]
-        self.assertEqual(props, ["MemoryMax=2G", "RuntimeMaxSec=960", "Nice=10", "IOWeight=50"])
+        self.assertEqual(props, ["MemoryMax=2G", "RuntimeMaxSec=960", "Nice=10", "IOWeight=50",
+                                 "LoadCredential=review-token:/var/lib/claude-review/dhrutiman/review-token"])
         env = [argv[i + 1] for i, a in enumerate(argv) if a == "--setenv"]
         self.assertEqual(env, [
             "HOME=/home/dhrutiman-review", "USER=dhrutiman-review", "TERM=dumb",
@@ -88,6 +89,7 @@ class TestLaunchArgv(unittest.TestCase):
             "CLAUDE_AGENT_REVIEW=WeyeTech/voiceLog#749@" + SHA, "REVIEW_RUN_DIR=/srv/runs/x-749-abcdef1",
             "REVIEW_MAX_TURNS=40", "REVIEW_TIMEOUT_SECONDS=900"])
         self.assertEqual(argv[-1], "/usr/local/bin/review-exec")
+        self.assertFalse([a for a in argv if "review-token" in a and not a.startswith("LoadCredential=review-token:")])
 
 
 def load_exec():
@@ -108,11 +110,13 @@ class TestReviewExec(unittest.TestCase):
             f.write("BE CAREFUL")
         self.env = {"HOME": self.home, "REVIEW_RUN_DIR": self.run_dir, "REVIEW_MAX_TURNS": "40", "REVIEW_TIMEOUT_SECONDS": "900",
                     "CLAUDE_AGENT_REVIEW": "WeyeTech/voiceLog#749@" + SHA, "PATH": "/usr/bin"}
+        self.creds = os.path.join(self.tmp.name, "creds"); os.makedirs(self.creds)
+        self.env["CREDENTIALS_DIRECTORY"] = self.creds
         self.mod = load_exec()
         self.mod.UNATTENDED = self.unattended
 
     def token(self, text):
-        with open(os.path.join(self.home, ".claude", "review-token"), "w") as f:
+        with open(os.path.join(self.creds, "review-token"), "w") as f:
             f.write(text)
 
     def go(self):
@@ -146,6 +150,14 @@ class TestReviewExec(unittest.TestCase):
         self.assertEqual(rs.classify(rc, out), "signin")
         self.token("   \n")
         rc, out = self.go()
+        self.assertEqual(rs.classify(rc, out), "signin")
+
+    def test_token_is_not_read_from_the_home(self):
+        with open(os.path.join(self.home, ".claude", "review-token"), "w") as f:
+            f.write("planted")
+        with mock.patch.object(self.mod.subprocess, "run") as run:
+            rc, out = self.go()
+        run.assert_not_called()
         self.assertEqual(rs.classify(rc, out), "signin")
 
     def test_missing_unattended_file_is_failed(self):

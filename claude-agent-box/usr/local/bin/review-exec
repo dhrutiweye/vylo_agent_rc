@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Run the headless PR review. Started by the review runner (root) via systemd-run as the review user; not run by hand.
 
-Reads the review user's own token from ~/.claude/review-token, runs one `claude -p` in $REVIEW_RUN_DIR/in/src with the
+Reads the token from $CREDENTIALS_DIRECTORY/review-token (systemd LoadCredential from the root-only state folder), runs one `claude -p` in $REVIEW_RUN_DIR/in/src with the
 unattended-mode rules appended, and prints Claude's JSON unchanged. The token goes only into Claude's environment,
 never into argv. Exit code is Claude's, or 124 on timeout. A missing token or rules file prints an is_error JSON and
 exits 0, so the runner classifies it like any other result.
@@ -20,9 +20,9 @@ def fail(text):
 
 
 def main():
-    home, run_dir = os.path.expanduser("~"), os.environ["REVIEW_RUN_DIR"]
+    run_dir = os.environ["REVIEW_RUN_DIR"]
     try:
-        with open(os.path.join(home, ".claude", "review-token")) as f:
+        with open(os.path.join(os.environ.get("CREDENTIALS_DIRECTORY", "/nonexistent"), "review-token")) as f:
             token = f.read().strip()
     except OSError:
         token = ""
