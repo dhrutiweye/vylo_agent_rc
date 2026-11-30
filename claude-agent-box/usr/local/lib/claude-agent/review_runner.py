@@ -311,6 +311,9 @@ class Runner:
         last = self.state.get("last_poll")
         if last is not None and self.now() - last < self.cfg["REVIEW_POLL_SECONDS"]:
             return
+        # Only an open review request queues a review: the first one, or the author's "Re-request review" after
+        # fixing. A push alone never does, so a run of fix-up commits is reviewed once, when the author asks.
+        # A head already reviewed is a duplicate, so a request left open at that head does not run it again.
         try:
             for repo in self.covered:
                 for p in self.host.gh.requested(repo):
@@ -318,18 +321,6 @@ class Runner:
         except review_github.GitHubError as e:
             log.warning("poll failed, will retry: %s", e)
             return
-        for repo, n, sha in self.queue.open_reviewed():
-            try:
-                live = self.host.gh.pr(repo, n)
-            except review_github.GitHubError as e:  # skip this PR; the next poll looks again
-                log.warning("poll: could not read %s#%d: %s", repo, n, e)
-                continue
-            if live["state"] != "open" or live["merged"] or live["head_sha"] == sha:
-                continue
-            if self._is_own(live):   # own PRs are reviewed only when the owner asks
-                continue
-            self.queue.offer(review_queue.Entry(repo, n, live["head_sha"], "rereview", live["size"],
-                                                pushed_at=self.now()))
         self._prune()
         self.state["last_poll"] = self.now()
         self._save_state()

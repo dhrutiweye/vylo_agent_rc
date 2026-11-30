@@ -137,13 +137,6 @@ class TestQueue(unittest.TestCase):
         self.q.offer(entry(sha="c"))
         self.assertEqual(self.q.reviewed_sha("WeyeTech/voiceLog", 1), "b")
 
-    def test_open_reviewed_excludes_prs_with_pending_work(self):
-        for pr in (1, 2):
-            self.q.offer(entry(pr=pr)); self.q.mark("WeyeTech/voiceLog", pr, "a", "done")
-        self.q.offer(entry(pr=3)); self.q.mark("WeyeTech/voiceLog", 3, "a", "failed")
-        self.q.offer(entry(pr=2, sha="b"))
-        self.assertEqual(self.q.open_reviewed(), [("WeyeTech/voiceLog", 1, "a")])
-
     def test_state_survives_reload(self):
         self.q.offer(entry(pr=7, sha="x", requested_by="Anshul", size=5))
         self.q.mark("WeyeTech/voiceLog", 7, "x", "running")

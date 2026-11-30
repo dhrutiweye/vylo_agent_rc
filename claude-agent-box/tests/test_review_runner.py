@@ -1084,17 +1084,36 @@ class TestPoll(Base):
         self.runner.tick()
         self.assertEqual(self.entries(), [])
 
-    def test_new_head_of_a_reviewed_pr_is_queued_as_rereview(self):
+    def test_new_head_of_a_reviewed_pr_is_not_queued_until_review_is_requested_again(self):
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.host.gh.req = {}                       # GitHub drops the request once the review is posted
+        self.host.gh.prs[(REPO, 1)] = pr_info(SHA2)  # the author keeps pushing fixes
+        for _ in range(3):
+            self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
+            self.runner.tick()
+        self.assertEqual(self.entries(), [(1, SHA, "done")])
+        self.assertEqual(len(self.host.launched), 1)
+
+    def test_rerequested_review_after_new_commits_is_queued(self):
         self.want(1)
         self.runner.tick(); self.finish(); self.runner.tick()
         self.host.gh.req = {}
-        self.host.gh.prs[(REPO, 1)] = pr_info(SHA2)
         self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
         self.runner.tick()
-        self.assertEqual(self.entries(), [(1, SHA, "done"), (1, SHA2, "queued")])
-        e = self.runner.queue.entries()[1]
-        self.assertEqual((e.source, e.pushed_at), ("rereview", self.t[0]))
-        self.assertEqual(len(self.host.launched), 1)   # debounced
+        self.want(1, sha=SHA2)                       # the author clicks "Re-request review"
+        self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
+        self.runner.tick()
+        self.assertEqual(self.entries(), [(1, SHA, "done"), (1, SHA2, "running")])
+        self.assertEqual(self.runner.queue.entries()[1].source, "github")
+
+    def test_rerequested_review_at_an_already_reviewed_head_is_not_run_again(self):
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
+        self.runner.tick()                           # still listed as requested at the same head
+        self.assertEqual(self.entries(), [(1, SHA, "done")])
+        self.assertEqual(len(self.host.launched), 1)
 
     def test_closed_pr_is_not_rereviewed(self):
         self.want(1)
@@ -1104,23 +1123,6 @@ class TestPoll(Base):
         self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
         self.runner.tick()
         self.assertEqual(self.entries(), [(1, SHA, "done")])
-
-    def test_one_pr_failing_in_the_rereview_loop_does_not_stop_the_poll(self):
-        self.want(1); self.want(2)
-        self.runner.tick(); self.finish(); self.runner.tick(); self.finish(); self.runner.tick()
-        self.host.gh.req = {}
-        real = self.host.gh.pr
-
-        def pr(repo, n):
-            if n == 1:
-                raise review_github.GitHubError("x")
-            return real(repo, n)
-        self.host.gh.pr = pr
-        self.host.gh.prs[(REPO, 2)] = pr_info(SHA2)
-        self.t[0] += self.cfg["REVIEW_POLL_SECONDS"]
-        self.runner.tick()
-        self.assertIn((2, SHA2, "queued"), self.entries())
-        self.assertEqual(self.state()["last_poll"], self.t[0])
 
     def test_github_error_in_poll_is_retried_next_tick(self):
         self.host.gh.fail = True

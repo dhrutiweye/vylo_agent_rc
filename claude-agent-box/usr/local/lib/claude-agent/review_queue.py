@@ -3,9 +3,10 @@
 State is one JSON file. Every call re-reads it and every change rewrites it (temp file + os.replace, mode 600), so a
 restart loses nothing; recover() turns a run the restart cut off back into a queued one.
 
-Order: push (a colleague asked) before github (a review was requested there) before rereview (a PR already
-reviewed got a new head); within a source the smaller diff first, then the older entry. A rereview waits until its
-head has been quiet for the debounce.
+Order: push (a colleague asked) before github (a review was requested there) before rereview (a review that was
+asked for went stale: the head moved during the run, or before the owner approved); within a source the smaller diff
+first, then the older entry. A rereview waits until its head has been quiet for the debounce. A push on its own never
+queues anything: after a review, the next one runs only when it is requested again.
 """
 import dataclasses
 import json
@@ -141,11 +142,3 @@ class Queue:
                 return e.sha
         return None
 
-    def open_reviewed(self):
-        entries = self._load()
-        busy = {(e.repo, e.pr) for e in entries if e.status in ACTIVE}
-        latest = {}
-        for e in entries:
-            if e.status == "done":
-                latest[(e.repo, e.pr)] = e.sha
-        return [(r, p, s) for (r, p), s in latest.items() if (r, p) not in busy]

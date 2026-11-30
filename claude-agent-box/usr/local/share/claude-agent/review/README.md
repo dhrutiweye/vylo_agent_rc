@@ -41,6 +41,11 @@ Risk R1b: docker is root-equivalent on this box, and the review user can now use
 - You may send "review <link>" for your own PR, a draft included. GitHub lets nobody approve or request changes on
   their own PR, so it is posted as a comment and nothing is offered to approve. Colleagues still cannot queue your
   PRs, and the poll never re-reviews them on its own (a push during the review you asked for is still reviewed).
+- **A push never starts a review on its own.** The poll queues a PR only while you are a requested reviewer on
+  GitHub: the author's first request, or their "Re-request review" after fixing (GitHub drops the request once a
+  review is posted). So a string of fix-up commits gets one review, when the author asks. A head already reviewed is
+  never run again. Two cases still follow a moving head, because the review was asked for and nothing was posted:
+  the head moved while the review ran, or before you replied "approve".
 
 ## AudioVerse runs
 
