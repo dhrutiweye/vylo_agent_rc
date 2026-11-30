@@ -132,44 +132,50 @@ def _cut(s, n):
     return s if len(s) <= n else s[: n - 1].rstrip() + "…"
 
 
-def chat_text(entry, pr, result, dry_run, own=False, link=None, report=None):
-    """The Chat message for Dhrutiman, in blocks separated by a blank line, read top to bottom:
-        #<n> <title> (by <author>)
-        <Changes requested | Clean | ...> at <sha7> · <ran on the stack | not run: why>
+BR = "  \n"   # a Markdown hard line break: Chat reads the bot's text as Markdown, where a bare "\n" shows as a space
 
-        Blockers: | Decisions for you:
-            1. <title>                   (at most MAX_BULLETS, then "    +k more")
+
+def chat_text(entry, pr, result, dry_run, own=False, link=None, report=None):
+    """The Chat message for Dhrutiman, written as Markdown (Chat's default for the bot's text):
+        **#<n> <title>** (by <author>)
+        <Changes requested | Clean | ...> at <sha7> · <ran on the stack | not run: why>
+        **Blockers:** | **Decisions for you:**
+        1. <title>                       (at most MAX_BULLETS, then one more item "+k more")
 
         Report: ~/<report>               (when the report was copied to the owner's home)
-
-        Full review: <link>              (only when there is a posted review to link to)
         <the reply line>
-    Only titles go in it; the detail is behind the link. Always under MAX_CHAT."""
+        [Full review](<link>)            (only when there is a posted review to link to)
+    Lines in a block end in a hard break (two spaces); a blank line separates the blocks. Only titles go in it; the
+    detail is behind the link. Always under MAX_CHAT."""
     n = entry.pr
     sha7 = entry.sha[:7]
     blocked = result["verdict"] == "blocked"
     if blocked:
         items, label = [b["title"] for b in result["blockers"]], "Blockers:"
         verdict = "Blockers posted as a comment" if own else "Changes requested"
-        reply = ("It is your own PR, so there is nothing to approve." if own
-                 else 'If a blocker is wrong, reply "approve %d".' % n)
+        reply = ("It is your own PR, so there is nothing to approve" if own
+                 else 'If a blocker is wrong, reply "approve %d"' % n)
         post = "COMMENT" if own else "REQUEST_CHANGES"
     else:
         items, label = [d["title"] for d in result["decisions"]], "Decisions for you:"
         verdict = "Clean"
-        reply = ("It is your own PR, so there is nothing to approve." if own
-                 else 'Approving merges it. Reply "approve %d".' % n)
+        reply = ("It is your own PR, so there is nothing to approve" if own
+                 else 'Approving merges it. Reply "approve %d"' % n)
         post = "COMMENT"
-    ran = "ran on the stack" if result["ran_on_stack"] else "not run: %s" % _cut(result["not_run_reason"], 80)
-    blocks = [["%s#%d %s (by %s)" % ("[dry run] " if dry_run else "", n, _cut(pr.get("title", ""), MAX_HEAD),
-                                    _cut(pr.get("author", ""), 40)),
-               "%s at %s · %s" % (verdict, sha7, ran)]]
+    ran = "ran on the stack" if result["ran_on_stack"] else "not run: %s" % (_cut(result["not_run_reason"], 80))
+    head = ["%s**#%d %s** (by %s)" % ("[dry run] " if dry_run else "", n, (_cut(pr.get("title", ""), MAX_HEAD)),
+                                     (_cut(pr.get("author", ""), 40))),
+            "%s at %s · %s" % (verdict, sha7, ran)]
+    top = BR.join(head)
     if items:
         shown = items[:MAX_BULLETS]
-        more = ["    +%d more" % (len(items) - len(shown))] if len(items) > len(shown) else []
-        blocks.append([label] + ["    %d. %s" % (i, _cut(t, MAX_TITLE)) for i, t in enumerate(shown, 1)] + more)
-    if report:
-        blocks.append(["Report: ~/" + _cut(report, 200)])
-    tail = ["Would post: %s." % post] if dry_run else (["Full review: " + link] if link else [])
-    blocks.append(tail + [reply])
-    return "\n\n".join("\n".join(b) for b in blocks)[:MAX_CHAT]
+        listing = ["%d. %s" % (i, (_cut(t, MAX_TITLE))) for i, t in enumerate(shown, 1)]
+        if len(items) > len(shown):
+            listing.append("%d. +%d more" % (len(shown) + 1, len(items) - len(shown)))
+        top += BR + "**%s**\n" % label + "\n".join(listing)
+    tail = (["Report: ~/" + (_cut(report, 200))] if report else []) + [reply]
+    if dry_run:
+        tail.append("Would post: %s" % post)
+    elif link:
+        tail.append("[Full review](%s)" % link)
+    return (top + "\n\n" + BR.join(tail))[:MAX_CHAT]

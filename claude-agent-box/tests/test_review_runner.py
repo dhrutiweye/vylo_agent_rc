@@ -522,14 +522,14 @@ class TestRuns(Base):
         self.host.gh.post_review = post
         self.want(1)
         self.runner.tick(); self.finish(); self.runner.tick()
-        self.assertIn("\nFull review: %s\n" % url, self.host.notes[-1])
+        self.assertTrue(self.host.notes[-1].endswith("[Full review](%s)" % url))
 
     def test_chat_note_links_the_existing_review_when_it_was_already_there(self):
         self.host.gh.review_at = lambda *a: "https://github.com/%s/pull/1#pullrequestreview-5" % REPO
         self.want(1)
         self.runner.tick(); self.finish(); self.runner.tick()
         self.assertEqual(self.host.gh.posted, [])
-        self.assertIn("\nFull review: https://github.com/%s/pull/1#pullrequestreview-5\n" % REPO, self.host.notes[-1])
+        self.assertTrue(self.host.notes[-1].endswith("[Full review](https://github.com/%s/pull/1#pullrequestreview-5)" % REPO))
 
     def test_chat_note_has_no_link_when_github_gives_none(self):
         self.host.gh.review_at = lambda *a: ""
@@ -777,7 +777,7 @@ class TestReportAccess(Base):
         self.report = "x"
         self.go()
         note = self.host.notes[-1]
-        self.assertIn("\n\nReport: ~/.cache/pr-reviews/r-1-%s/report.md\n\n" % SHA[:7], note)
+        self.assertIn("\n\nReport: ~/.cache/pr-reviews/r-1-%s/report.md  \n" % SHA[:7], note)
         self.assertEqual(len([n for n in self.host.notes if "Report:" in n]), 1)   # one message, not two
 
     def test_tail_is_the_last_20_lines_of_at_most_1mb(self):

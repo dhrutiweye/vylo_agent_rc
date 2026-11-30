@@ -157,57 +157,59 @@ LINK = "https://github.com/WeyeTech/voiceLog/pull/749#pullrequestreview-1"
 
 
 class TestChatText(unittest.TestCase):
+    """The note is Markdown (Chat's default for the bot): "  \n" is a line break, a bare "\n" would show as a space."""
+
     def test_clean_copy_exact(self):
         r = good(ran_on_stack=True, not_run_reason=None,
                  decisions=[{"title": "New collection", "question": "is it needed?"},
                             {"title": "Flag default", "question": "on or off?"}])
-        self.assertEqual(rr.chat_text(entry(), PR, r, False, link=LINK),
-                         "#749 Add folder rules (by priyanshu)\n"
-                         "Clean at a1b2c3d · ran on the stack\n"
+        self.assertEqual(rr.chat_text(entry(), PR, r, False, link=LINK, report=".cache/pr-reviews/x/report.md"),
+                         "**#749 Add folder rules** (by priyanshu)  \n"
+                         "Clean at a1b2c3d · ran on the stack  \n"
+                         "**Decisions for you:**\n"
+                         "1. New collection\n"
+                         "2. Flag default\n"
                          "\n"
-                         "Decisions for you:\n"
-                         "    1. New collection\n"
-                         "    2. Flag default\n"
-                         "\n"
-                         "Full review: " + LINK + "\n"
-                         'Approving merges it. Reply "approve 749".')
-
-    def test_clean_without_decisions_has_no_list(self):
-        self.assertEqual(rr.chat_text(entry(), PR, good(), False, link=LINK),
-                         "#749 Add folder rules (by priyanshu)\n"
-                         "Clean at a1b2c3d · not run: stack not enabled yet\n"
-                         "\n"
-                         "Full review: " + LINK + "\n"
-                         'Approving merges it. Reply "approve 749".')
+                         "Report: ~/.cache/pr-reviews/x/report.md  \n"
+                         'Approving merges it. Reply "approve 749"  \n'
+                         "[Full review](" + LINK + ")")
 
     def test_blocked_copy_exact_titles_only(self):
         r = good(verdict="blocked", blockers=[{"title": "Red CI", "detail": "make verify fails"},
                                               {"title": "No ownership test", "detail": "GET /x/{id}"}])
         out = rr.chat_text(entry(), PR, r, False, link=LINK)
         self.assertEqual(out,
-                         "#749 Add folder rules (by priyanshu)\n"
-                         "Changes requested at a1b2c3d · not run: stack not enabled yet\n"
+                         "**#749 Add folder rules** (by priyanshu)  \n"
+                         "Changes requested at a1b2c3d · not run: stack not enabled yet  \n"
+                         "**Blockers:**\n"
+                         "1. Red CI\n"
+                         "2. No ownership test\n"
                          "\n"
-                         "Blockers:\n"
-                         "    1. Red CI\n"
-                         "    2. No ownership test\n"
-                         "\n"
-                         "Full review: " + LINK + "\n"
-                         'If a blocker is wrong, reply "approve 749".')
+                         'If a blocker is wrong, reply "approve 749"  \n'
+                         "[Full review](" + LINK + ")")
         self.assertNotIn("make verify fails", out)   # the detail is behind the link
 
-    def test_report_sits_between_the_list_and_the_link(self):
+    def test_clean_without_decisions_has_no_list(self):
+        self.assertEqual(rr.chat_text(entry(), PR, good(), False, link=LINK),
+                         "**#749 Add folder rules** (by priyanshu)  \n"
+                         "Clean at a1b2c3d · not run: stack not enabled yet\n"
+                         "\n"
+                         'Approving merges it. Reply "approve 749"  \n'
+                         "[Full review](" + LINK + ")")
+
+    def test_every_line_that_must_stand_alone_ends_in_a_hard_break(self):
         r = good(verdict="blocked", blockers=[{"title": "Race", "detail": "d"}])
-        out = rr.chat_text(entry(), PR, r, False, link=LINK, report=".cache/pr-reviews/x/report.md")
-        self.assertIn("    1. Race\n\nReport: ~/.cache/pr-reviews/x/report.md\n\nFull review: " + LINK + "\n"
-                      'If a blocker is wrong, reply "approve 749".', out)
-        self.assertTrue(out.endswith('reply "approve 749".'))
+        out = rr.chat_text(entry(), PR, r, False, link=LINK, report=".cache/r.md")
+        for line in out.split("\n"):
+            alone = line and not line.startswith(("1.", "[Full review]")) and not line.endswith("**Blockers:**")
+            if alone:
+                self.assertTrue(line.endswith("  "), repr(line))
 
     def test_no_posted_review_no_link_line(self):
         out = rr.chat_text(entry(), PR, good(), False)
         self.assertNotIn("Full review", out)
         self.assertNotIn("github.com", out)
-        self.assertTrue(out.endswith('\n\nApproving merges it. Reply "approve 749".'))
+        self.assertTrue(out.endswith('Reply "approve 749"'))
 
     def test_own_pr_offers_nothing_to_approve(self):
         clean = rr.chat_text(entry(), PR, good(), False, own=True)
@@ -220,36 +222,33 @@ class TestChatText(unittest.TestCase):
         self.assertIn("Blockers posted as a comment", blocked)
         self.assertIn("Would post: COMMENT", rr.chat_text(entry(), PR, r, True, own=True))
 
-    def test_at_most_five_bullets_then_plus_k_more(self):
+    def test_at_most_five_items_then_plus_k_more(self):
         out = rr.chat_text(entry(), PR, good(decisions=decs(40)), False)
-        bullets = [l for l in out.splitlines() if l.startswith("    ")]
-        self.assertEqual(bullets, ["    %d. Decision %d" % (i, i) for i in range(1, 6)] + ["    +35 more"])
-        self.assertTrue(out.endswith('Reply "approve 749".'))
+        items = [l for l in out.splitlines() if re.match(r"\d+\. ", l)]
+        self.assertEqual(items, ["%d. Decision %d" % (i, i) for i in range(1, 6)] + ["6. +35 more"])
 
     def test_each_line_is_short_and_one_line(self):
         r = good(verdict="blocked", not_run_reason="r" * 5000,
                  blockers=[{"title": "A\nB " + "x" * 500, "detail": "d"}])
         out = rr.chat_text(entry(), {"title": "t\n" * 300, "author": "a" * 5000}, r, False, link=LINK)
         lines = out.splitlines()
-        self.assertEqual(len(lines), 8)            # 2 head, blank, 2 blockers, blank, 2 tail
+        self.assertEqual(len(lines), 7)            # title, verdict, label, 1 item, blank, reply, link
         self.assertTrue(all(len(l) <= 300 for l in lines))
-        self.assertTrue(lines[4].startswith("    1. A B x"))
-        self.assertTrue(lines[4].endswith("…"))
-        self.assertTrue(out.endswith('If a blocker is wrong, reply "approve 749".'))
+        self.assertTrue(lines[3].startswith("1. A B x"))
+        self.assertTrue(lines[3].endswith("…"))
 
     def test_dry_run_copy(self):
         clean = rr.chat_text(entry(), PR, good(), True, link=LINK)
-        self.assertTrue(clean.startswith("[dry run] #749 "))
-        self.assertIn("\nWould post: COMMENT.\n", clean)
+        self.assertTrue(clean.startswith("[dry run] **#749 "))
+        self.assertTrue(clean.endswith("  \nWould post: COMMENT"))
         self.assertNotIn("github.com", clean)
-        self.assertNotIn("Full review", clean)
         r = good(verdict="blocked", blockers=[{"title": "t", "detail": "d"}])
-        self.assertIn("Would post: REQUEST_CHANGES.", rr.chat_text(entry(), PR, r, True))
+        self.assertIn("Would post: REQUEST_CHANGES", rr.chat_text(entry(), PR, r, True))
 
     def test_always_under_the_chat_limit(self):
         out = rr.chat_text(entry(), PR, good(decisions=decs(400, long=True)), True)
         self.assertLessEqual(len(out), 3000)
-        self.assertLessEqual(len(out.splitlines()), 13)   # 2 head, blank, label + 5 + "more", blank, 2 tail
+        self.assertLessEqual(len(out.splitlines()), 13)
 
 
 class TestUnattendedDoc(unittest.TestCase):
