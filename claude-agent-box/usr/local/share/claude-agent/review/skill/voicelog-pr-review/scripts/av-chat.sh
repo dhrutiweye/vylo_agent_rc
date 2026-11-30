@@ -121,8 +121,11 @@ cmd_script() {
   # Expanded now, not when the trap fires: the local is gone by the time the EXIT trap runs (set -u).
   trap "rm -f '$ef'" EXIT INT TERM HUP
   printf 'VYLO_EVAL_TOKEN=%s\nDATABASE_URL=%s\n' "$(tr -d '\r\n' <"$WORK/chat-jwt")" "$DBURL" >"$ef"
-  docker run --rm --label "$LABEL" --memory 1g --pids-limit 512 --network "container:$API" --env-file "$ef" -v "$SRC/apps/vylo_chat:/eval:ro" -w /eval \
-    "prreview-vylo-chat:$TAG" sh -c 'python -c "import yaml" 2>/dev/null || pip install -q pyyaml >/dev/null 2>&1; exec python "$@"' _ \
+  # The app's files go in on stdin, not as a bind mount: the image runs as its own user (uid 10001 in vylo_chat's
+  # Dockerfile), which cannot read the review user's private run folder (seen on the box: "Permission denied").
+  tar -C "$SRC/apps/vylo_chat" -cf - . | docker run -i --rm --label "$LABEL" --memory 1g --pids-limit 512 \
+    --network "container:$API" --env-file "$ef" -w /tmp "prreview-vylo-chat:$TAG" \
+    sh -c 'mkdir -p /tmp/eval && tar -xf - -C /tmp/eval && cd /tmp/eval && { python -c "import yaml" 2>/dev/null || pip install -q --user pyyaml >/dev/null 2>&1; } && exec python "$@"' _ \
     "$path" --base-url http://localhost:8080 --db-url "$DBURL" "$@"
   local rc=$?; rm -f "$ef"; return $rc
 }

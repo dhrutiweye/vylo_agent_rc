@@ -128,7 +128,7 @@ chat up "$T/src" t1 >/dev/null; : >"$STUB_LOG"
 chat script scripts/eval.py --limit 3
 ok "$(rc)" "script exits 0"
 S1=$(grep -- '--network container:prreview-vylo-chat-api' "$STUB_LOG")
-echo "$S1" | grep -q -- "-v $T/src/apps/vylo_chat:/eval:ro" && echo "$S1" | grep -q -- '-w /eval prreview-vylo-chat:t1'; ok $? "script runs in the built image with the source mounted read-only"
+! echo "$S1" | grep -q -- "-v $T/src" && echo "$S1" | grep -q -- '^docker run -i ' && echo "$S1" | grep -q -- 'prreview-vylo-chat:t1' && echo "$S1" | grep -q -- 'tar -xf - -C /tmp/eval'; ok $? "script streams the app into the built image on stdin (no bind mount: the image user cannot read the run folder)"
 echo "$S1" | grep -q -- '--label com.docker.compose.project=prreview'; ok $? "script container labelled"
 echo "$S1" | grep -q -- 'scripts/eval.py --base-url http://localhost:8080 --db-url postgresql://vylo:vylo@vylo-chat-postgres:5432/vylo_chat' && echo "$S1" | grep -q -- '--limit 3'; ok $? "script gets base-url, db-url and the reviewer's args"
 grep -q '^VYLO_EVAL_TOKEN=' "$STUB_ENVCOPY" && grep -q '^DATABASE_URL=postgresql://vylo:vylo@vylo-chat-postgres:5432/vylo_chat' "$STUB_ENVCOPY"; ok $? "env-file holds token and DATABASE_URL"
