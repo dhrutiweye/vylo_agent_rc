@@ -3,7 +3,8 @@
 # (only through the review proxy). Needs the box env: PR_STACK_PROJECT=prreview, PR_REVIEW_WORK, AV_LLM_BASE_URL,
 # AV_LLM_USAGE_LOG, VL_MASTER_DIR.
 #   up <src-root> <tag> [KEY=VAL ...]   master stack (if not up), chat postgres, build, migrate, api, login
-#   ask "<question>" [capability]       one question through the API (default ask_my_memory); prints answer.ready + ms
+#   ask [--thread <id>] "<question>" [capability]   one question (default ask_my_memory); prints thread_id=<id>,
+#                                       answer.ready + ms. --thread continues that thread (multi-turn)
 #   script <path> [args...]             run a PR script from apps/vylo_chat inside the built image
 #   usage                               model calls, tokens and stand-ins from the proxy's usage log
 #   down                                remove the api, the chat postgres and the prreview-vylo-chat images
@@ -36,8 +37,12 @@ cmd_up() {
     [ "$k" != ASK_QUESTIONS_PER_HOUR ] || die "ASK_QUESTIONS_PER_HOUR is fixed by the harness and cannot be set" 2
     extra+=(-e "$kv")
   done
-  if ! curl -sf --max-time 5 http://127.0.0.1:28081/admin/actuator/health >/dev/null 2>&1; then
-    [ -d "${VL_MASTER_DIR:-}" ] || die "master stack is down and VL_MASTER_DIR is not a directory"
+  # Reuse the voiceLog stack only when it IS the master build and admin is healthy; anything else (a leftover PR
+  # build, a half-dead stack) is replaced, so Level 2 never runs on another PR's voiceLog.
+  if [ "$(docker inspect -f '{{.Config.Image}}' prreview-admin-1 2>/dev/null)" != prreview-voicelog-admin:master ] \
+     || ! curl -sf --max-time 5 http://127.0.0.1:28081/admin/actuator/health >/dev/null 2>&1; then
+    [ -d "${VL_MASTER_DIR:-}" ] || die "master stack is not up and VL_MASTER_DIR is not a directory"
+    "$HERE/pr-stack.sh" down-all || die "could not take down the old stack"
     "$HERE/pr-stack.sh" up-dir "$VL_MASTER_DIR" master || die "voiceLog master stack did not start"
   fi
   if [ -z "$(docker ps -q --filter "name=^$PG\$" 2>/dev/null)" ]; then
@@ -66,9 +71,12 @@ cmd_up() {
 }
 
 cmd_ask() {
-  local q="${1:-}" cap="${2:-ask_my_memory}"; [ -n "$q" ] || die "usage: ask \"<question>\" [capability]" 2
+  local thread=""
+  if [ "${1:-}" = --thread ]; then thread="${2:-}"; [ -n "$thread" ] || die "usage: ask [--thread <id>] \"<question>\" [capability]" 2; shift 2; fi
+  case "$thread" in *[!A-Za-z0-9_-]*) die "thread id must be letters, digits, - _" 2;; esac
+  local q="${1:-}" cap="${2:-ask_my_memory}"; [ -n "$q" ] || die "usage: ask [--thread <id>] \"<question>\" [capability]" 2
   [ -s "$WORK/chat-jwt" ] || die "no login: run 'av-chat.sh up' first"
-  AV_BASE="$BASE" AV_JWT="$WORK/chat-jwt" python3 - "$q" "$cap" <<'PY'
+  AV_BASE="$BASE" AV_JWT="$WORK/chat-jwt" AV_THREAD="$thread" python3 - "$q" "$cap" <<'PY'
 import json, os, sys, time, urllib.request
 base, q, cap = os.environ["AV_BASE"], sys.argv[1], sys.argv[2]
 tok = open(os.environ["AV_JWT"]).read().strip()
@@ -80,7 +88,9 @@ def unwrap(d):
     return d.get("data", d) if isinstance(d, dict) and isinstance(d.get("data"), dict) else d
 t0 = time.time()
 try:
-    th = unwrap(post("/api/v1/threads", {"scope": {"type": "MEMORY"}}))
+    tid = os.environ.get("AV_THREAD") or unwrap(post("/api/v1/threads", {"scope": {"type": "MEMORY"}}))["id"]
+    print("thread_id=%s" % tid, flush=True)
+    th = {"id": tid}
     run = unwrap(post("/api/v1/threads/%s/runs" % th["id"], {"capability": cap, "message": q}))
     rid = run.get("id") or run.get("run_id")
     req = urllib.request.Request("%s/api/v1/threads/%s/runs/%s/stream" % (base, th["id"], rid),
@@ -111,7 +121,7 @@ cmd_script() {
   # Expanded now, not when the trap fires: the local is gone by the time the EXIT trap runs (set -u).
   trap "rm -f '$ef'" EXIT INT TERM HUP
   printf 'VYLO_EVAL_TOKEN=%s\nDATABASE_URL=%s\n' "$(tr -d '\r\n' <"$WORK/chat-jwt")" "$DBURL" >"$ef"
-  docker run --rm --label "$LABEL" --pids-limit 512 --network "container:$API" --env-file "$ef" -v "$SRC/apps/vylo_chat:/eval:ro" -w /eval \
+  docker run --rm --label "$LABEL" --memory 1g --pids-limit 512 --network "container:$API" --env-file "$ef" -v "$SRC/apps/vylo_chat:/eval:ro" -w /eval \
     "prreview-vylo-chat:$TAG" sh -c 'python -c "import yaml" 2>/dev/null || pip install -q pyyaml >/dev/null 2>&1; exec python "$@"' _ \
     "$path" --base-url http://localhost:8080 --db-url "$DBURL" "$@"
   local rc=$?; rm -f "$ef"; return $rc
@@ -143,6 +153,17 @@ for (a, b), v in sorted(g.items()):
     print("%s -> %s | %d | %d | %d | %d | %s | %s" % (a, b, v[0], v[1], v[2], v[3] // max(v[0], 1),
           "STAND-IN, not prod's model" if v[4] else "same model", cs))
 print("estimated total: $%.4f%s (estimate from a small rate table)" % (total, " plus models with no rate" if unknown else ""))
+st = collections.Counter(); fl = collections.Counter()
+for line in open(sys.argv[1]):
+    try: r = json.loads(line)
+    except ValueError: continue
+    s_ = r.get("status")
+    if s_ is not None and s_ != 200: st[s_] += 1
+    for f in ("refused", "upstream_error", "client_disconnected"):
+        if r.get(f): fl[f] += 1
+print("non-200 rows by status: %s" % (", ".join("%s x%d" % kv for kv in sorted(st.items(), key=lambda kv: str(kv[0]))) or "none"))
+print("rows flagged: %s" % (", ".join("%s x%d" % (f, fl[f]) for f in ("refused", "upstream_error", "client_disconnected")) ))
+print("note: non-200 and refused/upstream_error/client_disconnected rows are proxy or harness limits (ceiling, upstream down), never PR findings; a case that hit one was not measured.")
 PY
 }
 

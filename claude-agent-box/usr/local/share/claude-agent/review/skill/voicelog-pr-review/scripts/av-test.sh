@@ -3,9 +3,15 @@
 # in a throwaway container. No Docker socket, no keys. Tests that need testcontainers error here: that is expected.
 #   Probes (your own tests for your findings) are copied into apps/<app>/tests/review_probes/ in the container's
 #   copy only, never into the PR. --only limits pytest to the given paths (relative to apps/<app>).
-# Exit: pytest's code; 3 = dependencies did not install ("av-test: not run: ..."); 2 = bad arguments.
+# Exit: pytest's code; 3 = dependencies did not install ("av-test: not run: ..."); 2 = bad arguments, not on the review
+# box stack (PR_STACK_PROJECT=prreview), or a Maven build / another av-test is running (memory).
 set -uo pipefail
 [ "$#" -ge 2 ] || { echo "usage: av-test.sh <src-root> <app> [probe.py ...] [--only <path>...]" >&2; exit 2; }
+[ "${PR_STACK_PROJECT:-}" = prreview ] || { echo "av-test: needs PR_STACK_PROJECT=prreview (it must run inside the review runner's memory gate)" >&2; exit 2; }
+if [ -n "$(docker ps -q --filter 'name=^prreview-av-test-' 2>/dev/null)" ]; then
+  echo "av-test: another av-test container is running; wait for it (never two at once)" >&2; exit 2; fi
+if docker ps --format '{{.Image}}' 2>/dev/null | grep -q '^maven:'; then
+  echo "av-test: a Maven build is running (memory); wait for it to finish, then retry" >&2; exit 2; fi
 SRC="$1"; APP="$2"; shift 2
 [ -d "$SRC/apps/$APP" ] || { echo "usage: av-test.sh <src-root> <app> [probe.py ...] [--only <path>...]  (no $SRC/apps/$APP)" >&2; exit 2; }
 PROBES=(); ONLY=(); mode=probe
@@ -32,5 +38,5 @@ timeout 1500 python -m pytest -q -p no:cacheprovider -o log_cli=false -rfE'"$PYT
 rc=$?
 echo "av-test: errors from tests that need Docker (testcontainers) are expected here"
 exit $rc'
-tar -c -C "$STAGE" . | docker run -i --rm --label com.docker.compose.project=prreview --memory 3g --cpus 2 --pids-limit 512 "$IMG" bash -c "$INNER"
+tar -c -C "$STAGE" . | docker run -i --rm --name "prreview-av-test-$$" --label com.docker.compose.project=prreview --memory 2g --cpus 2 --pids-limit 512 "$IMG" bash -c "$INNER"
 exit "${PIPESTATUS[1]}"

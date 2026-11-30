@@ -29,7 +29,7 @@ Risk R1b: docker is root-equivalent on this box, and the review user can now use
 ## Other repos and your own PRs
 
 - Add a repo to `REVIEW_REPOS` (comma separated) to review it, then restart `claude-review-runner` and
-  `claude-agent-bridge` (the bot checks the list too). Only `REVIEW_STACK_REPOS` (voiceLog) runs on the test stack;
+  `claude-agent-bridge` (the bot checks the list too). Only `REVIEW_STACK_REPOS` (voiceLog; AudioVerse once turned on, below) gets the test stack;
   any other repo is reviewed by reading, its report says "no test stack for <repo>", and it never waits on the
   memory gate.
 - You may send "review <link>" for your own PR, a draft included. GitHub lets nobody approve or request changes on
@@ -44,3 +44,18 @@ An AudioVerse PR is reviewed with its tests run (`av-test.sh`, Level 1, every ch
 - Calls go through `prreview-llm-proxy`, which renames prod's `claude-*` models to the staging gateway's names. Some are **stand-ins** (Haiku 5.5 runs as Haiku 4.5, Sonnet 5.5 as Sonnet 5, Opus 5.5 as Opus 4.8), and every report says its numbers are not prod's. Each run is capped (400 calls, 3,000,000 tokens).
 - `$run_dir/llm/usage.jsonl` has one line per call; `av-chat.sh usage` sums it. A run like #333 cost about $0.06.
 - `ai_work_flow`, `scheduler` and `eval_harness` are tests only: they need S3 and LangSmith for a live run.
+
+### Going live with AudioVerse
+
+Do these in order; the first run is a dry run.
+
+1. Put the staging gateway key on the box: `sudo set-review-llm-key.sh <owner>`. It asks for the key at a hidden prompt (or takes `--key-file <path>`), writes `/var/lib/claude-review/<owner>/staging-litellm-key` (root, mode 600) and checks it against the gateway with one tiny call.
+2. In `/etc/claude-code/review-runner.env` set `REVIEW_STACK=1`, `REVIEW_REPOS=WeyeTech/voiceLog,WeyeTech/AudioVerse` and `REVIEW_STACK_REPOS=WeyeTech/voiceLog,WeyeTech/AudioVerse`. Both lists, not one. The `REVIEW_LLM_*` keys keep their defaults (`REVIEW_LLM_REPOS=WeyeTech/AudioVerse`, upstream `https://litellm.staging-we.com`, 400 requests and 3,000,000 tokens per run).
+3. `sudo add-review-user.sh <owner>` if the review user is not yet in the `docker` group, then `sudo systemctl restart claude-review-runner` (and `claude-agent-bridge` for the repo list).
+4. Leave `REVIEW_DRY_RUN=1` for the first AudioVerse PR and read what would be posted before setting it to `0`.
+
+Things to know:
+
+- **Stand-ins.** Some models run as an older one (Haiku 5.5 as Haiku 4.5, Sonnet 5.5 as Sonnet 5, Opus 5.5 as Opus 4.8). The review names them and never treats a stand-in number as a blocker.
+- **Cost.** About $0.02 to $0.06 of model calls per Level 2 run, plus about $2.7 for the review session itself (measured).
+- **The key is readable by the docker group.** Anyone in the `docker` group (the review user included) can read the key from the proxy container. Accepted risk R1b; it is a staging key with a per-run ceiling.

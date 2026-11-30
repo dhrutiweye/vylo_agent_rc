@@ -15,6 +15,8 @@ echo "docker $*" >>"$STUB_LOG"
 case " $* " in *" -i "*) cat >/dev/null;; esac
 # the env-file of a `script` run, copied while it still exists
 for a in "$@"; do case "$prev" in --env-file) cp "$a" "$STUB_ENVCOPY" 2>/dev/null; ls -l "$a" >"$STUB_ENVCOPY.mode" 2>/dev/null;; esac; prev=$a; done
+[ "$1" = inspect ] && echo "${STUB_ADMIN_IMAGE-prreview-voicelog-admin:master}"
+[ "$1" = ps ] && case " $* " in *" --format "*) [ -z "${STUB_PS_IMAGES:-}" ] || printf '%s\n' "$STUB_PS_IMAGES"; exit 0;; esac
 [ "$1" = images ] && { printf 'prreview-vylo-chat:t1\nprreview-vylo-chat:t2\n'; }
 [ "${STUB_PG_UP:-}" = 1 ] && [ "$1" = ps ] && echo abc
 [ "$1" = exec ] && [ "${STUB_NO_PGREADY:-}" = 1 ] && exit 1
@@ -59,7 +61,8 @@ echo "== av-test.sh"
 ok $r "av-test exits with docker's code (0 on the stub)"
 grep -q '^docker run .*python:3.10.12-slim' "$STUB_LOG"; ok $? "picks python:3.10.12-slim from the Dockerfile"
 grep -q -- '--label com.docker.compose.project=prreview' "$STUB_LOG"; ok $? "av-test container carries the prreview label"
-grep -q -- '--memory 3g --cpus 2' "$STUB_LOG"; ok $? "av-test is capped"
+grep -q -- '--memory 2g --cpus 2' "$STUB_LOG"; ok $? "av-test is capped"
+grep -q -- '--name prreview-av-test-' "$STUB_LOG"; ok $? "av-test container has the prreview-av-test- name prefix"
 grep -q 'poetry==2.1.3' "$STUB_LOG" && grep -q 'poetry install -q --with dev' "$STUB_LOG" && grep -q 'pytest -q -p no:cacheprovider -o log_cli=false' "$STUB_LOG" && grep -q -- '-rfE' "$STUB_LOG"; ok $? "av-test runs the proven poetry + pytest commands"
 grep -q 'dependency install failed' "$STUB_LOG"; ok $? "av-test names the install failure line"
 grep -q 'testcontainers' "$STUB_LOG"; ok $? "av-test notes testcontainers errors are expected"
@@ -69,6 +72,10 @@ grep -q '^docker run .*python:3.12-slim' "$STUB_LOG"; ok $? "no Dockerfile: fall
 : >"$STUB_LOG"; env_av bash "$T/s/av-test.sh" "$T/src" other --only tests/a.py tests/b.py >/dev/null 2>&1
 grep -q 'tests/a.py' "$STUB_LOG" && grep -q 'tests/b.py' "$STUB_LOG"; ok $? "--only paths reach pytest"
 STUB_DOCKER_RC=5 env_av bash "$T/s/av-test.sh" "$T/src" other >/dev/null 2>&1; [ $? = 5 ]; ok $? "av-test exit code is the container's"
+: >"$STUB_LOG"; env -u PR_STACK_PROJECT bash "$T/s/av-test.sh" "$T/src" other >"$T/o" 2>&1; [ $? = 2 ] && grep -q 'PR_STACK_PROJECT' "$T/o" && ! grep -q '^docker run' "$STUB_LOG"; ok $? "av-test refuses (2) without PR_STACK_PROJECT=prreview"
+: >"$STUB_LOG"; STUB_PS_IMAGES=maven:3.9-eclipse-temurin-21 env_av bash "$T/s/av-test.sh" "$T/src" other >"$T/o" 2>&1; [ $? = 2 ] && grep -q 'Maven' "$T/o" && ! grep -q '^docker run' "$STUB_LOG"; ok $? "av-test refuses while a maven container runs"
+: >"$STUB_LOG"; STUB_PG_UP=1 env_av bash "$T/s/av-test.sh" "$T/src" other >"$T/o" 2>&1; [ $? = 2 ] && grep -q 'another av-test' "$T/o" && ! grep -q '^docker run' "$STUB_LOG"; ok $? "av-test refuses while another av-test container runs"
+grep -q "ps -q --filter name=^prreview-av-test-" "$STUB_LOG"; ok $? "the av-test check is by name prefix"
 bash "$T/s/av-test.sh" "$T/src/nope" other >/dev/null 2>&1; [ $? != 0 ]; ok $? "av-test refuses a missing app"
 
 echo "== av-chat.sh refusals"
@@ -84,6 +91,7 @@ echo "== av-chat.sh up"
 STUB_CURL_FAIL=admin chat up "$T/src" t1 ASK_TESTING_CHIPS=false ASK_FOO_BAR=1
 ok "$(rc)" "up exits 0 on the stubs"
 grep -q "pr-stack up-dir $T/vlm master" "$STUB_LOG"; ok $? "master stack not healthy: up-dir from VL_MASTER_DIR"
+grep -q 'pr-stack down-all' "$STUB_LOG"; ok $? "an unhealthy stack is taken down before master is built"
 grep -q 'login pr' "$STUB_LOG" && grep -q "$T/work/chat-jwt" "$STUB_LOG"; ok $? "login to \$PR_REVIEW_WORK/chat-jwt"
 grep -q "^docker build -q -f $T/src/apps/vylo_chat/Dockerfile -t prreview-vylo-chat:t1 $T/src\$" "$STUB_LOG"; ok $? "builds with an absolute -f and context"
 mkdir -p "$T/elsewhere"; ( cd "$T/elsewhere" && : >"$STUB_LOG"; env_av bash "$T/s/av-chat.sh" up ../src t3 >/dev/null 2>&1 ); grep -q "^docker build -q -f $T/src/apps/vylo_chat/Dockerfile .* $T/src\$" "$STUB_LOG"; ok $? "a relative src from another cwd still builds with absolute paths"
@@ -106,6 +114,10 @@ echo "== av-chat.sh up, master healthy"
 chat up "$T/src" t2
 ! grep -q 'pr-stack' "$STUB_LOG"; ok $? "healthy master stack is reused (no up-dir)"
 grep -q 'docker rm -f prreview-vylo-chat-api' "$STUB_LOG"; ok $? "re-run replaces the api container"
+STUB_ADMIN_IMAGE=prreview-voicelog-admin:pr749 chat up "$T/src" t2
+grep -q 'pr-stack down-all' "$STUB_LOG" && grep -q "pr-stack up-dir $T/vlm master" "$STUB_LOG"; ok $? "a healthy stack that is not the master build is replaced"
+STUB_ADMIN_IMAGE= chat up "$T/src" t2
+grep -q "pr-stack up-dir $T/vlm master" "$STUB_LOG"; ok $? "no admin container: master is built"
 STUB_PG_UP=1 chat up "$T/src" t2
 ! grep -q 'postgres:16-alpine' "$STUB_LOG"; ok $? "a running chat postgres is reused"
 
@@ -121,7 +133,7 @@ echo "$S1" | grep -q -- 'scripts/eval.py --base-url http://localhost:8080 --db-u
 grep -q '^VYLO_EVAL_TOKEN=' "$STUB_ENVCOPY" && grep -q '^DATABASE_URL=postgresql://vylo:vylo@vylo-chat-postgres:5432/vylo_chat' "$STUB_ENVCOPY"; ok $? "env-file holds token and DATABASE_URL"
 grep -q -- '^-rw-------' "$STUB_ENVCOPY.mode"; ok $? "env-file is mode 600"
 f=$(echo "$S1" | sed -E 's/.*--env-file ([^ ]+).*/\1/'); [ ! -e "$f" ]; ok $? "env-file deleted afterwards"
-echo "$S1" | grep -q -- '--pids-limit 512'; ok $? "script container has a pids limit"
+echo "$S1" | grep -q -- '--memory 1g --pids-limit 512'; ok $? "script container has memory and pids limits"
 ! echo "$S1" | grep -q 'sh -c .*\$'"'"'' ; ok $? "no quoting tricks"
 STUB_DOCKER_RC=7 env_av bash "$T/s/av-chat.sh" script scripts/eval.py >/dev/null 2>&1; [ -z "$(ls "$T/work"/av-env.* 2>/dev/null)" ]; ok $? "env-file removed when the run fails"
 grep -q 'trap .*rm -f .*EXIT.*INT.*TERM' "$SK/av-chat.sh"; ok $? "env-file removal is trapped (EXIT INT TERM)"
@@ -131,6 +143,15 @@ bash "$T/s/av-test.sh" onlyone >/dev/null 2>&1; [ $? = 2 ]; ok $? "av-test with 
 printf '{"requested":"claude-sonnet-4-6","upstream":"bedrock-global-anthropic-claude-sonnet-4-6","input_tokens":1000000,"output_tokens":1000000,"ms":10}\n{"requested":"gpt-x","upstream":"gpt-x","input_tokens":5,"output_tokens":5,"ms":1}\n' >"$T/usage.jsonl"
 env_av bash "$T/s/av-chat.sh" usage >"$T/u.txt" 2>&1; grep -q '\$18.0000' "$T/u.txt" && grep -q 'no rate' "$T/u.txt" && grep -q 'estimated total: \$18.0000' "$T/u.txt"; ok $? "usage prints per-model and total estimated cost, 'no rate' for unknown"
 ! grep -q 'tok' <<<"$S1"; ok $? "token not in argv"
+
+printf '{"requested":"a","upstream":"a","status":200}\n{"requested":"a","status":429,"refused":"request ceiling reached"}\n{"requested":"a","status":502,"upstream_error":"URLError"}\n{"requested":"a","status":200,"client_disconnected":true}\n' >"$T/usage.jsonl"
+env_av bash "$T/s/av-chat.sh" usage >"$T/u.txt" 2>&1
+grep -q '429 x1' "$T/u.txt" && grep -q '502 x1' "$T/u.txt" && grep -q 'refused x1' "$T/u.txt" && grep -q 'upstream_error x1' "$T/u.txt" && grep -q 'client_disconnected x1' "$T/u.txt" && grep -q 'harness limits' "$T/u.txt"; ok $? "usage counts non-200 rows by status and refused/upstream_error/client_disconnected, with a note"
+echo "== av-chat.sh ask"
+chat ask --thread >/dev/null; [ "$(rc)" = 2 ]; ok $? "ask --thread without an id exits 2"
+chat ask --thread 'bad id!' q; [ "$(rc)" = 2 ]; ok $? "ask refuses an odd thread id"
+chat ask --thread; [ "$(rc)" = 2 ]; ok $? "ask --thread with nothing else exits 2"
+grep -q 'AV_THREAD' "$SK/av-chat.sh" && grep -q 'thread_id=%s' "$SK/av-chat.sh"; ok $? "ask passes --thread through and prints thread_id="
 
 echo "== av-chat.sh down"
 chat down

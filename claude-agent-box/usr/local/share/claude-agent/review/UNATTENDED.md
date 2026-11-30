@@ -40,7 +40,9 @@ Your working directory is `$REVIEW_RUN_DIR/in/src`, the PR's tree at the head co
 You have **no GitHub, Jira or network credentials**. Do not try to fetch anything. If something you need is not in
 the run folder, say so in the review as "I could not check X".
 
-## Steps
+## The review steps
+
+These are "the review steps" (1 intake to 7 blockers); the rest of this file refers to them by that name.
 
 1. **Intake.** What does the PR do, in words a product person would use? What does it claim? Find the big
    decisions as the skill's "Find the big decisions" describes: who reads each new stored thing, field, endpoint,
@@ -116,10 +118,12 @@ prints something (the stack is on but builds only voiceLog, so this repo's PRs a
 for example `"no test stack for WeyeTech/AudioVerse"`. Everything you report is reasoned from reading, or read from
 `checks.json`. Say so.
 
-### Stack on: run the PR
+### Stack on: run the PR (voiceLog only)
 
-Set `S=/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts` (root-owned, read-only). Do steps 1
-to 6 above first, the trace included, so you know what to exercise. Then:
+**An AudioVerse PR skips this section and goes to "AudioVerse PRs" below. Never run `pr-stack.sh up-dir` on an AudioVerse tree.**
+
+Set `S=/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts` (root-owned, read-only). Do the review steps 1
+to 6 first, the trace included, so you know what to exercise. Then:
 
 1. **Bring the PR up.** It takes about 4 to 10 minutes: a Maven build in a container, then the stack. The Bash tool
    stops a command after 2 minutes by default, so run it in the background and poll the log:
@@ -182,34 +186,73 @@ did not exercise is reasoned, and you say so.
 
 ## AudioVerse PRs
 
-For a `WeyeTech/AudioVerse` PR the stack is on, and `AV_LLM_BASE_URL` is set when a model proxy is running. Set
-`S=/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts`. Do steps 1 to 6 first, as for any PR.
+This section replaces "Stack on: run the PR" for a `WeyeTech/AudioVerse` PR. It applies only when
+`echo "$PR_STACK_PROJECT"` prints `prreview` and `echo "$PR_STACK_OFF_REASON"` prints nothing; otherwise read only, as
+in "Stack off". `AV_LLM_BASE_URL` is set when a model proxy is running. Set
+`S=/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts`. Do the review steps 1 to 6 first.
 
-**Level 1, every AudioVerse PR.** For each changed `apps/*`, run that app's own tests:
+Order: Level 1 first, to the end, with no stack running; then Level 2. Never run two `av-test.sh` at once, and never
+run Level 1 while `av-chat.sh up` is building (the box has little memory to spare).
+
+**Level 1, every AudioVerse PR.** For each changed `apps/*`, one at a time, run that app's own tests in the background
+and poll the log (a fresh dependency install takes several minutes, longer than the Bash tool's 2-minute default):
 ```
-$S/av-test.sh "$REVIEW_RUN_DIR/in/src" <app> > "$PR_REVIEW_WORK/av-test-<app>.log" 2>&1; tail -n 30 "$PR_REVIEW_WORK/av-test-<app>.log"
+$S/av-test.sh "$REVIEW_RUN_DIR/in/src" <app> > "$PR_REVIEW_WORK/av-test-<app>.log" 2>&1 &
 ```
-Run it in the background and poll if it is slow. It prints the pytest summary. Errors from tests that need Docker
-(testcontainers) are expected: say they were not run, never report them as a finding. Exit 3 means "not run:
-dependency install failed": say so; that is a harness problem, not a PR finding. For each blocker you suspect, write
-a small probe test (a `.py` file under `$PR_REVIEW_WORK`) and run it alone:
+Check `tail -n 5 "$PR_REVIEW_WORK/av-test-<app>.log"` every minute or so until the process has exited (`wait`). (Or run
+it in the foreground with the Bash tool's maximum timeout, 600000 ms, only if you expect it to be quick.) It prints the
+pytest summary. Errors from tests that need Docker (testcontainers) are expected: say they were not run, never report
+them as a finding. Exit 3 means "not run: dependency install failed": say so; that is a harness problem, not a PR
+finding. Exit 2 with "another av-test container is running" or a Maven build running means wait and retry. For each
+blocker you suspect, write a small probe test (a `.py` file under `$PR_REVIEW_WORK`) and run it alone:
 `$S/av-test.sh "$REVIEW_RUN_DIR/in/src" <app> $PR_REVIEW_WORK/probe_x.py --only tests/review_probes/probe_x.py`.
 Probes never go into the PR or the review as files; quote the result.
 
 **Level 2, when `apps/vylo_chat` changed and `AV_LLM_BASE_URL` is set.** The chat API runs against a real model
-through the review proxy, on the voiceLog master stack.
+through the review proxy, on the voiceLog **master** stack (not the PR's voiceLog).
 1. `$S/av-chat.sh up "$REVIEW_RUN_DIR/in/src" pr<N> [KEY=VAL ...] > "$PR_REVIEW_WORK/av-up.log" 2>&1 &`, then poll
-   the log for `ready` (it builds an image and can take several minutes). Pass the PR's own new flags as `KEY=VAL`, in
+   the log for `ready` (it builds an image and can take several minutes). `up` builds the voiceLog master stack itself
+   from `$VL_MASTER_DIR` (it brings down any other stack first): do not run `pr-stack.sh` yourself. Pass the PR's own new flags as `KEY=VAL`, in
    the states its rollout plan names. Only `ASK_*` flags can be set (not `ASK_QUESTIONS_PER_HOUR`); anything else is
    refused (flag off, then on). Run `up` again with the other state to switch; it replaces
    the API and keeps the stack.
 2. If the PR ships an eval script, run it: `$S/av-chat.sh script scripts/<name>.py [args]` (path inside
-   `apps/vylo_chat`). Otherwise ask your own questions about the change: `$S/av-chat.sh ask "<question>" [capability]`.
+   `apps/vylo_chat`). Run the PR's eval even when time is short: it is the PR's own evidence; if you really cannot,
+   say so in "Not tested". Also ask your own questions about the change: `$S/av-chat.sh ask "<question>" [capability]`.
+   `ask` prints `thread_id=<id>` on its own line; pass `--thread <id>` to ask the next question in the same thread:
+   `$S/av-chat.sh ask --thread <id> "<follow-up>"`. **Test multi-turn claims (clarify, follow-ups) live with `--thread`**,
+   never from reading alone. The chat test user has no memories unless the PR's eval seeds them, so an empty
+   `ask_my_memory` answer is expected.
    `up` takes several minutes, and `ask` (up to 4 minutes) and `script` (a PR eval) can also run past the Bash
    tool's 2-minute default. Run each with the maximum timeout (600000 ms) or in the background writing to a log in
    `$PR_REVIEW_WORK`, and poll the log; never run them in the foreground at the default timeout. `script` always
    passes `--base-url` and `--db-url` first, then your arguments.
 3. `$S/av-chat.sh usage`, then `$S/av-chat.sh down` (and `pr-stack.sh down-all` at the end, as always).
+
+**`ran_on_stack` for AudioVerse** is `true` only if a Level 1 suite or a Level 2 request actually ran; a stack that came
+up and was never used is `false`. Choose the reason like this:
+- Level 2 ran at least one `ask` or `script`: `true`, `not_run_reason: null`.
+- Only Level 1 ran, because the PR changes no `apps/vylo_chat` (an app with no live path): `false`,
+  `"tests only: no live run for <app>"`. Say in "What I ran" which suites ran and that they are measured.
+- `apps/vylo_chat` changed but Level 2 could not start (rules below): `false`, `"stack did not start: chat api: <one line>"`
+  (or `"build failed: <one line>"` when the cause is in the PR's diff). Still report the Level 1 results.
+- Nothing ran at all: `false`, with the honest reason.
+
+**How to read the results (rules, not suggestions):**
+- **A stand-in result is never a blocker on its own.** A number measured only on a stand-in model (eval accuracy,
+  intent routing, latency, cost) is reported as a measured suggestion naming the stand-in, unless the same failure is
+  deterministic or reproduced with a faked model (a Level 1 probe). Only deterministic behaviour can block: a missing
+  field in `answer.ready`, a wrong path for a flag state, a crash.
+- **A Level 1 failure blocks only if it is the PR's.** It is a blocker (kind 6 or 2) only when the failing test or the code
+  under it is in the PR's diff. Any other failure is reported as "fails here; may already fail on master (no master
+  baseline here)", never as a blocker.
+- **A start failure of Level 2.** An image build, migrate or chat API health failure of `av-chat.sh up` is a PR finding
+  only when its cause is in the PR's diff (Dockerfile, pyproject or lock file, migrations, config): judge it from the
+  printed log tail and name the file. Otherwise write `not_run_reason: "stack did not start: chat api: <one line>"` and
+  list Level 2 under "Not tested". A master stack or chat postgres failure is a harness problem, never a finding.
+- **Refusals by the proxy are harness limits, never PR findings.** Calls refused by the proxy (429 request or token
+  ceiling, 502 upstream down) show in `av-chat.sh usage` as non-200 rows. A case that failed because of one was not
+  measured: say so.
 
 The report's Impact names **every stand-in model** `usage` lists and says the numbers (accuracy, latency, cost) are
 **not prod's**. It gives the call count and the estimated cost `usage` prints, and says the cost is an estimate (a small rate table; "no rate" for other models). A number measured on a stand-in is measured, but
