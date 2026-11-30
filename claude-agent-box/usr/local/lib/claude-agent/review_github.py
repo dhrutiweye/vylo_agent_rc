@@ -91,14 +91,22 @@ class GitHub:
 
     @_wrapped
     def has_review_at(self, repo, n, sha):
+        return self.review_at(repo, n, sha) is not None
+
+    @_wrapped
+    def review_at(self, repo, n, sha):
+        """The owner's newest submitted review of this head: its link, "" when GitHub gave none, None when there
+        is no such review."""
         out = self._call(["gh", "api", "repos/%s/pulls/%d/reviews" % (repo, n), "--paginate"])
+        found = None
         for page in _json_stream(out):
             for r in page:
                 if r.get("state") == "PENDING":  # an unsubmitted draft is not a review
                     continue
                 if (r.get("user") or {}).get("login") == self.owner and r.get("commit_id") == sha:
-                    return True
-        return False
+                    url = r.get("html_url")
+                    found = url if isinstance(url, str) and url.startswith("https://github.com/") else ""
+        return found
 
     def post_review(self, repo, n, sha, event, body):
         if event not in EVENTS:

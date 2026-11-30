@@ -109,6 +109,20 @@ class GitHubTests(unittest.TestCase):
         self.assertTrue(gh.has_review_at(REPO, 9, "old"))
         self.assertIn("--paginate", fake.calls[0])
 
+    def test_review_at_gives_the_newest_matching_reviews_link(self):
+        u1 = "https://github.com/%s/pull/9#pullrequestreview-1" % REPO
+        u2 = "https://github.com/%s/pull/9#pullrequestreview-2" % REPO
+        fake = Fake({"pulls/9/reviews": [
+            {"user": {"login": OWNER}, "commit_id": "abc", "html_url": u1},
+            {"user": {"login": "bob"}, "commit_id": "abc", "html_url": "https://github.com/x#bob"},
+            {"user": {"login": OWNER}, "commit_id": "abc", "html_url": u2},
+            {"user": {"login": OWNER}, "commit_id": "abc", "state": "PENDING", "html_url": "https://github.com/x#draft"},
+            {"user": {"login": OWNER}, "commit_id": "nolink"}]})
+        gh = rg.GitHub(fake, OWNER)
+        self.assertEqual(gh.review_at(REPO, 9, "abc"), u2)
+        self.assertEqual(gh.review_at(REPO, 9, "nolink"), "")    # there, but GitHub gave no link
+        self.assertIsNone(gh.review_at(REPO, 9, "other"))
+
     def test_has_review_at_ignores_pending_draft_review(self):
         fake = Fake({"pulls/9/reviews": [{"user": {"login": OWNER}, "commit_id": "abc", "state": "PENDING"}]})
         self.assertFalse(rg.GitHub(fake, OWNER).has_review_at(REPO, 9, "abc"))

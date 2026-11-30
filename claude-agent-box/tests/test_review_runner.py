@@ -77,6 +77,10 @@ class FakeGH:
     def has_review_at(self, repo, n, sha):
         return (repo, n, sha) in self.reviewed
 
+    def review_at(self, repo, n, sha):
+        return ("https://github.com/%s/pull/%d#pullrequestreview-7" % (repo, n)
+                if (repo, n, sha) in self.reviewed else None)
+
     def post_review(self, repo, n, sha, event, body):
         self.posted.append((repo, n, sha, event, body))
 
@@ -520,12 +524,27 @@ class TestRuns(Base):
         self.runner.tick(); self.finish(); self.runner.tick()
         self.assertIn("\nFull review: %s\n" % url, self.host.notes[-1])
 
-    def test_chat_note_links_the_pr_when_the_review_was_already_there(self):
-        self.host.gh.has_review_at = lambda *a: True
+    def test_chat_note_links_the_existing_review_when_it_was_already_there(self):
+        self.host.gh.review_at = lambda *a: "https://github.com/%s/pull/1#pullrequestreview-5" % REPO
         self.want(1)
         self.runner.tick(); self.finish(); self.runner.tick()
         self.assertEqual(self.host.gh.posted, [])
-        self.assertIn("\nFull review: https://github.com/%s/pull/1\n" % REPO, self.host.notes[-1])
+        self.assertIn("\nFull review: https://github.com/%s/pull/1#pullrequestreview-5\n" % REPO, self.host.notes[-1])
+
+    def test_chat_note_has_no_link_when_github_gives_none(self):
+        self.host.gh.review_at = lambda *a: ""
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.gh.posted, [])
+        self.assertNotIn("Full review", self.host.notes[-1])
+
+    def test_dry_run_note_has_no_link(self):
+        self.cfg["REVIEW_DRY_RUN"] = True
+        self.runner = self.make_runner()
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.gh.posted, [])
+        self.assertNotIn("github.com", self.host.notes[-1])
 
     def test_review_body_is_written_by_root_outside_out(self):
         self.want(1)

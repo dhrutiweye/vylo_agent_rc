@@ -484,9 +484,13 @@ class Runner:
         body = review_result.review_body(result)
         with open(os.path.join(cur["run_dir"], "review-body.md"), "w", encoding="utf-8") as f:
             f.write(body)
-        link = None
-        if not self.dry_run and not self.host.gh.has_review_at(repo, n, sha):
-            link = self.host.gh.post_review(repo, n, sha, event, body)
+        link = None   # the posted review's own link for the Chat note; no link line when there is none
+        if not self.dry_run:
+            existing = self.host.gh.review_at(repo, n, sha)
+            if existing is None:
+                link = self.host.gh.post_review(repo, n, sha, event, body)
+            else:   # already reviewed at this head (a re-run): nothing new is posted, the note points at that one
+                link = existing or None
         report_path = self._copy_report(cur, body)
         if not own:
             self.offers.offer(repo, n, sha, [b["title"] for b in result["blockers"]])

@@ -196,9 +196,11 @@ class TestChatText(unittest.TestCase):
                          'If a blocker is wrong, reply "approve 749".')
         self.assertNotIn("make verify fails", out)   # the detail is behind the link
 
-    def test_no_link_points_at_the_pr(self):
-        self.assertIn("Full review: https://github.com/WeyeTech/voiceLog/pull/749\n",
-                      rr.chat_text(entry(), PR, good(), False))
+    def test_no_posted_review_no_link_line(self):
+        out = rr.chat_text(entry(), PR, good(), False)
+        self.assertNotIn("Full review", out)
+        self.assertNotIn("github.com", out)
+        self.assertTrue(out.endswith('\n\nApproving merges it. Reply "approve 749".'))
 
     def test_own_pr_offers_nothing_to_approve(self):
         clean = rr.chat_text(entry(), PR, good(), False, own=True)
@@ -220,7 +222,7 @@ class TestChatText(unittest.TestCase):
     def test_each_line_is_short_and_one_line(self):
         r = good(verdict="blocked", not_run_reason="r" * 5000,
                  blockers=[{"title": "A\nB " + "x" * 500, "detail": "d"}])
-        out = rr.chat_text(entry(), {"title": "t\n" * 300, "author": "a" * 5000}, r, False)
+        out = rr.chat_text(entry(), {"title": "t\n" * 300, "author": "a" * 5000}, r, False, link=LINK)
         lines = out.splitlines()
         self.assertEqual(len(lines), 8)            # 2 head, blank, 2 blockers, blank, 2 tail
         self.assertTrue(all(len(l) <= 300 for l in lines))
@@ -231,7 +233,8 @@ class TestChatText(unittest.TestCase):
     def test_dry_run_copy(self):
         clean = rr.chat_text(entry(), PR, good(), True, link=LINK)
         self.assertTrue(clean.startswith("[dry run] #749 "))
-        self.assertIn("\nWould post: COMMENT. PR: " + LINK + "\n", clean)
+        self.assertIn("\nWould post: COMMENT.\n", clean)
+        self.assertNotIn("github.com", clean)
         self.assertNotIn("Full review", clean)
         r = good(verdict="blocked", blockers=[{"title": "t", "detail": "d"}])
         self.assertIn("Would post: REQUEST_CHANGES.", rr.chat_text(entry(), PR, r, True))

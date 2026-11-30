@@ -140,13 +140,12 @@ def chat_text(entry, pr, result, dry_run, own=False, link=None):
         Blockers: | Decisions for you:
         • <title>                        (at most MAX_BULLETS, then "• +k more")
 
-        Full review: <link>              (the posted review; the PR itself when nothing was posted)
+        Full review: <link>              (only when there is a posted review to link to)
         <the reply line>
     Only titles go in it; the detail is behind the link. Always under MAX_CHAT."""
     n = entry.pr
     sha7 = entry.sha[:7]
     blocked = result["verdict"] == "blocked"
-    link = link or "https://github.com/%s/pull/%d" % (entry.repo, n)
     if blocked:
         items, label = [b["title"] for b in result["blockers"]], "Blockers:"
         verdict = "Blockers posted as a comment" if own else "Changes requested"
@@ -167,5 +166,6 @@ def chat_text(entry, pr, result, dry_run, own=False, link=None):
         shown = items[:MAX_BULLETS]
         more = ["• +%d more" % (len(items) - len(shown))] if len(items) > len(shown) else []
         blocks.append([label] + ["• " + _cut(t, MAX_TITLE) for t in shown] + more)
-    blocks.append([("Would post: %s. PR: %s" % (post, link)) if dry_run else "Full review: " + link, reply])
+    tail = ["Would post: %s." % post] if dry_run else (["Full review: " + link] if link else [])
+    blocks.append(tail + [reply])
     return "\n\n".join("\n".join(b) for b in blocks)[:MAX_CHAT]
