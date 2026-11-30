@@ -108,6 +108,17 @@ class FakeHost:
     def disk_free_gb(self):
         return self.disk
 
+    proxy_ok = True
+
+    def start_llm_proxy(self, run_dir):
+        self.proxy_starts = getattr(self, "proxy_starts", []) + [run_dir]
+        if getattr(self, "proxy_raises", False):
+            raise OSError("docker gone")
+        return self.proxy_ok
+
+    def stop_llm_proxy(self):
+        self.proxy_stops = getattr(self, "proxy_stops", 0) + 1
+
     def teardown(self):
         self.teardowns.append(1)
         if self.teardown_raises:
@@ -172,6 +183,7 @@ class Base(unittest.TestCase):
         self.runner = self.make_runner()
 
     def fake_prepare(self, entry, gh, jira, run, root, owner, review_user, **kw):
+        self.prepare_kw = getattr(self, "prepare_kw", []) + [kw]
         d = os.path.join(root, "r-%d-%s" % (entry.pr, entry.sha[:7]))
         os.makedirs(os.path.join(d, "out"), exist_ok=True)
         os.makedirs(os.path.join(d, "in", "src"), exist_ok=True)
@@ -1095,6 +1107,182 @@ class TestStackRepos(Base):
     def test_default_stack_repos_is_voicelog_only(self):
         cfg = review_config.load(os.path.join(self.tmp.name, "none.env"))
         self.assertEqual(cfg["REVIEW_STACK_REPOS"], ["WeyeTech/voiceLog"])
+
+
+class TestLlmProxy(Base):
+    """An AudioVerse run on the stack gets the model proxy and voiceLog master; the proxy never outlives the run."""
+    def setUp(self):
+        super().setUp()
+        self.cfg.update(REVIEW_STACK=True, REVIEW_REPOS=[REPO, AV], REVIEW_STACK_REPOS=[REPO, AV])
+        self.runner = self.make_runner()
+        self.host.teardowns.clear()
+
+    def queue_pr(self, repo, pr=1):
+        self.host.gh.prs[(repo, pr)] = pr_info()
+        self.runner.queue.offer(rq.Entry(repo, pr, SHA, "push", 10, requested_by="Dhrutiman"))
+
+    def stops(self):
+        return getattr(self.host, "proxy_stops", 0)
+
+    def test_audioverse_run_prepares_master_starts_proxy_before_launch(self):
+        self.queue_pr(AV)
+        self.runner.tick()
+        self.assertEqual(self.prepare_kw[-1], {"voicelog_master": True})
+        self.assertEqual(len(self.host.proxy_starts), 1)
+        self.assertTrue(self.host.proxy_starts[0].endswith("r-1-" + SHA[:7]))
+        env = [self.host.launched[-1][0][i + 1] for i, a in enumerate(self.host.launched[-1][0]) if a == "--setenv"]
+        self.assertIn("AV_LLM_BASE_URL=http://prreview-llm-proxy:4000", env)
+
+    def test_voicelog_run_gets_no_proxy_and_no_master(self):
+        self.queue_pr(REPO)
+        self.runner.tick()
+        self.assertEqual(self.prepare_kw[-1], {})
+        self.assertFalse(getattr(self.host, "proxy_starts", []))
+
+    def test_proxy_start_failure_fails_the_run_without_launching(self):
+        self.host.proxy_ok = False
+        self.queue_pr(AV)
+        for _ in range(3):
+            self.t[0] += 2000
+            self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.assertGreaterEqual(self.stops(), 1)
+        self.assertTrue(any("llm proxy did not start" in n for n in self.host.notes))
+
+    def test_proxy_start_raising_is_a_failed_start_too(self):
+        self.host.proxy_raises = True
+        self.queue_pr(AV)
+        self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.assertGreaterEqual(self.stops(), 1)
+
+    def test_proxy_stopped_after_ok_failed_and_timeout(self):
+        for i, (rc, out) in enumerate(((0, OK_JSON), (1, "garbage"), (124, ""))):
+            self.host.stdout = out
+            self.t[0] += 2000
+            self.queue_pr(AV, pr=i + 1)
+            before = self.stops()
+            self.runner.tick()
+            self.host.handles[-1].rc = rc
+            self.runner.tick()
+            self.assertGreater(self.stops(), before, "run %d" % i)
+
+    def test_teardown_also_stops_the_proxy(self):
+        before = self.stops()
+        self.runner._teardown()
+        self.assertEqual(self.stops(), before + 1)
+
+    def test_no_proxy_calls_with_the_stack_off(self):
+        self.cfg["REVIEW_STACK"] = False
+        self.runner = self.make_runner()
+        self.host.proxy_stops = 0
+        self.queue_pr(AV)
+        self.runner.tick()
+        self.assertFalse(getattr(self.host, "proxy_starts", []))
+        self.assertEqual(self.stops(), 0)
+
+
+class TestSystemHostProxy(unittest.TestCase):
+    """SystemHost.start_llm_proxy / stop_llm_proxy with a fake subprocess.run: never raise, never touch the key."""
+    KEY = "sk-the-secret-content"
+
+    def setUp(self):
+        import importlib.machinery
+        import importlib.util
+        path = os.path.join(HERE, "..", "usr", "local", "bin", "claude-review-runner")
+        loader = importlib.machinery.SourceFileLoader("claude_review_runner_bin3", path)
+        self.mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.mod)
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.key = os.path.join(self.tmp.name, "key")
+        with open(self.key, "w") as f:
+            f.write(self.KEY)
+        self.run_dir = os.path.join(self.tmp.name, "run")
+        os.makedirs(self.run_dir)
+        self.cfg = review_config.load(os.path.join(self.tmp.name, "none.env"))
+        self.cfg.update(REVIEW_STATE_DIR=self.tmp.name, REVIEW_LLM_KEY_FILE=self.key)
+        self.host = object.__new__(self.mod.SystemHost)
+        self.host.cfg, self.host.owner = self.cfg, self.cfg["REVIEW_OWNER"]
+        self.calls = []
+        self.run_rc, self.exec_rc = 0, 0
+
+    def fake_run(self, argv, **kw):
+        self.calls.append(list(argv))
+        rc = self.run_rc if argv[1] == "run" else (self.exec_rc if argv[1] == "exec" else 0)
+        return mock.Mock(returncode=rc, stdout="", stderr="boom")
+
+    def start(self):
+        with mock.patch.object(self.mod.subprocess, "run", self.fake_run), \
+                mock.patch.object(self.mod.time, "sleep", lambda s: None):
+            return self.host.start_llm_proxy(self.run_dir)
+
+    def test_start_removes_old_then_runs_the_proven_command(self):
+        self.assertTrue(self.start())
+        self.assertEqual(self.calls[0], ["docker", "rm", "-f", "prreview-llm-proxy"])
+        run = self.calls[1]
+        self.assertEqual(run[:3], ["docker", "run", "-d"])
+        joined = " ".join(run)
+        for want in ("--name prreview-llm-proxy", "--network prreview-net", "--label claude-review.llm-proxy=1",
+                     "--memory 256m", "--read-only", "--tmpfs /tmp",
+                     "-v /usr/local/lib/claude-agent/llm_alias_proxy.py:/app/proxy.py:ro",
+                     "-v %s:/run/secrets/llm-key:ro" % self.key,
+                     "-v %s/llm:/var/log/llm-proxy" % self.run_dir,
+                     "-e LLM_PROXY_MAX_REQUESTS=400", "-e LLM_PROXY_MAX_TOKENS=3000000",
+                     "-e LLM_PROXY_UPSTREAM=https://litellm.staging-we.com"):
+            self.assertIn(want, joined)
+        self.assertEqual(run[-3:], ["python:3.12-slim", "python", "/app/proxy.py"])
+        self.assertNotIn("com.docker.compose.project", joined)
+        self.assertNotIn("-p ", joined)   # no published port
+        self.assertTrue(any(c[1] == "exec" and "/health" in " ".join(c) for c in self.calls))
+        self.assertEqual(os.stat(os.path.join(self.run_dir, "llm")).st_mode & 0o777, 0o755)
+
+    def test_key_content_never_in_any_argv(self):
+        self.start()
+        self.assertNotIn(self.KEY, " ".join(" ".join(c) for c in self.calls))
+
+    def test_default_key_file_is_under_the_owners_state_dir(self):
+        self.cfg["REVIEW_LLM_KEY_FILE"] = ""
+        d = os.path.join(self.tmp.name, self.cfg["REVIEW_OWNER"])
+        os.makedirs(d)
+        with open(os.path.join(d, "staging-litellm-key"), "w") as f:
+            f.write(self.KEY)
+        self.assertTrue(self.start())
+        self.assertIn("-v %s/staging-litellm-key:/run/secrets/llm-key:ro" % d, " ".join(self.calls[1]))
+
+    def test_missing_key_file_is_false_and_names_the_file_not_content(self):
+        os.remove(self.key)
+        with mock.patch.object(self.mod.log, "warning") as warn:
+            self.assertFalse(self.start())
+        logged = " ".join(str(a) for c in warn.call_args_list for a in c.args)
+        self.assertIn(self.key, logged)
+        self.assertNotIn(self.KEY, logged)
+        self.assertEqual(self.calls, [])
+
+    def test_docker_run_failure_removes_the_container_and_is_false(self):
+        self.run_rc = 1
+        self.assertFalse(self.start())
+        self.assertEqual(self.calls[-1], ["docker", "rm", "-f", "prreview-llm-proxy"])
+
+    def test_health_never_answering_is_false(self):
+        self.exec_rc = 1
+        ticks = iter([0, 0, 5, 30, 30, 30, 30, 30])
+        with mock.patch.object(self.mod.subprocess, "run", self.fake_run), \
+                mock.patch.object(self.mod.time, "sleep", lambda s: None), \
+                mock.patch.object(self.mod.time, "time", lambda: next(ticks)):
+            self.assertFalse(self.host.start_llm_proxy(self.run_dir))
+        self.assertEqual(self.calls[-1], ["docker", "rm", "-f", "prreview-llm-proxy"])
+
+    def test_nothing_raises(self):
+        def boom(argv, **kw):
+            raise OSError("no docker")
+        with mock.patch.object(self.mod.subprocess, "run", boom):
+            self.assertFalse(self.host.start_llm_proxy(self.run_dir))
+            self.assertIsNone(self.host.stop_llm_proxy())
+
+    def test_stop_removes_the_container(self):
+        with mock.patch.object(self.mod.subprocess, "run", self.fake_run):
+            self.host.stop_llm_proxy()
+        self.assertEqual(self.calls, [["docker", "rm", "-f", "prreview-llm-proxy"]])
 
 
 class TestOwnPR(Base):

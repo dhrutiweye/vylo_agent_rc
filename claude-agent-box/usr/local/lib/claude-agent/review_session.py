@@ -19,6 +19,17 @@ def stack_repos(limits):
     return [repos] if isinstance(repos, str) else list(repos)
 
 
+def llm_repos(limits):
+    """The repos whose runs get the model proxy and the live-chat env (REVIEW_LLM_REPOS), AudioVerse when unset."""
+    repos = limits.get("REVIEW_LLM_REPOS", ["WeyeTech/AudioVerse"])
+    return [repos] if isinstance(repos, str) else list(repos)
+
+
+def uses_llm(entry, limits):
+    """True when this run is on the stack AND its repo may use the model proxy."""
+    return bool(limits.get("REVIEW_STACK")) and entry.repo in stack_repos(limits) and entry.repo in llm_repos(limits)
+
+
 def launch_argv(run_dir, entry, limits):
     """`limits` is the runner config (REVIEW_USER, REVIEW_OWNER, REVIEW_STATE_DIR, REVIEW_MEMORY_MAX, REVIEW_RUN_TIMEOUT_SECONDS, REVIEW_MAX_TURNS).
     The token is root-only at <REVIEW_STATE_DIR>/<owner>/review-token and reaches review-exec as a systemd credential
@@ -40,6 +51,10 @@ def launch_argv(run_dir, entry, limits):
     if limits.get("REVIEW_STACK"):
         if entry.repo in stack_repos(limits):
             env += ["PR_STACK_PROJECT=prreview", "PR_REVIEW_WORK=%s/.cache/prreview" % home]
+            if entry.repo in llm_repos(limits):   # the proxy holds the key; the session only learns where it is
+                env += ["AV_LLM_BASE_URL=http://prreview-llm-proxy:4000",
+                        "AV_LLM_USAGE_LOG=%s/llm/usage.jsonl" % run_dir,
+                        "VL_MASTER_DIR=%s/in/voicelog-master" % run_dir]
         else:   # the test stack builds voiceLog only: this PR is reviewed by reading, and says why
             env += ["PR_STACK_OFF_REASON=no test stack for %s" % entry.repo]
     for e in env:

@@ -247,6 +247,22 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(jira.keys, [])
         self.assertEqual(json.loads(read(d + "/in/jira.json")), {})
 
+    def test_voicelog_master_is_extracted_from_the_mirror_as_owner(self):
+        d, run = self.go(voicelog_master=True)
+        arch = [c for c in run.calls if "archive" in c and "refs/heads/master" in c]
+        self.assertEqual(len(arch), 1)
+        self.assertEqual(arch[0][:4], OWNER_PREFIX)
+        self.assertIn("/srv/vylo/mirrors/voiceLog.git", arch[0])
+        self.assertTrue(os.path.isfile(d + "/in/voicelog-master/src/App.java"))
+        self.assertEqual(os.listdir(self.cache), [])   # tar removed
+        # same ownership pass as in/src: it is inside run_dir, which is chowned and chmodded recursively afterwards
+        self.assertIn(["chown", "-R", "root:dhrutiman-review", d], run.calls)
+
+    def test_no_voicelog_master_by_default(self):
+        d, run = self.go()
+        self.assertFalse(os.path.exists(d + "/in/voicelog-master"))
+        self.assertFalse([c for c in run.calls if "refs/heads/master" in c])
+
     def test_out_dir_is_owned_by_review_user(self):
         d, run = self.go()
         self.assertIn(["chown", "dhrutiman-review:dhrutiman-review", d + "/out"], run.calls)

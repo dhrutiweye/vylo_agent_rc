@@ -12,6 +12,11 @@ DEFAULTS = {
     "REVIEW_USER": "dhrutiman-review",
     "REVIEW_REPOS": "WeyeTech/voiceLog",
     "REVIEW_STACK_REPOS": "WeyeTech/voiceLog",   # only these repos' PRs run on the test stack
+    "REVIEW_LLM_REPOS": "WeyeTech/AudioVerse",   # repos whose runs get the model proxy and the live-chat env
+    "REVIEW_LLM_KEY_FILE": "",                    # empty = <REVIEW_STATE_DIR>/<REVIEW_OWNER>/staging-litellm-key
+    "REVIEW_LLM_UPSTREAM": "https://litellm.staging-we.com",
+    "REVIEW_LLM_MAX_REQUESTS": "400",
+    "REVIEW_LLM_MAX_TOKENS": "3000000",
     "REVIEW_STATE_DIR": "/var/lib/claude-review",
     "REVIEW_POLL_SECONDS": "1800",
     "REVIEW_DEBOUNCE_SECONDS": "600",
@@ -31,11 +36,12 @@ DEFAULTS = {
 
 
 def _convert(key, value):
-    if key.endswith("_SECONDS") or key == "REVIEW_MAX_TURNS" or key.startswith("REVIEW_MIN_"):
+    if key.endswith("_SECONDS") or key == "REVIEW_MAX_TURNS" or key.startswith("REVIEW_MIN_") \
+            or key in ("REVIEW_LLM_MAX_REQUESTS", "REVIEW_LLM_MAX_TOKENS"):
         return int(value)
     if key in ("REVIEW_DRY_RUN", "REVIEW_STACK"):
         return value.strip().lower() in ("1", "true", "yes")
-    if key in ("REVIEW_REPOS", "REVIEW_STACK_REPOS"):
+    if key in ("REVIEW_REPOS", "REVIEW_STACK_REPOS", "REVIEW_LLM_REPOS"):
         return [r.strip() for r in value.split(",") if r.strip()]
     return value
 

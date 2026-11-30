@@ -13,7 +13,7 @@ State under <REVIEW_STATE_DIR>/<owner>/: queue.json, offers.json, runner.json
 
 `host` provides: gh, jira, run(argv, stdin=None), notify(text), notify_person(name, text), read_inbox(),
 launch(argv, out_path) -> handle.poll(), running_review_units(), mem_available_gb(), disk_free_gb(),
-teardown() -> bool (the stack down; never raises), uid(user), owner_home(), owner_ids() -> (uid, gid), gh_ok(), jira_ok().
+teardown() -> bool (the stack down; never raises), start_llm_proxy(run_dir) -> bool and stop_llm_proxy() (never raise), uid(user), owner_home(), owner_ids() -> (uid, gid), gh_ok(), jira_ok().
 Stdlib only.
 """
 import json
@@ -335,15 +335,26 @@ class Runner:
             log.exception("review of #%d: internal error", entry.pr)
             self._fail(entry, "internal error")
         finally:
+            self._stop_proxy()
             self._teardown()
             self._remove_inputs(cur["run_dir"])
             self.state["current"] = None
             self._save_state()
 
+    def _stop_proxy(self):
+        """The model proxy goes away whenever a run ends or fails to start. Never changes an entry's outcome."""
+        if not self.stack:
+            return
+        try:
+            self.host.stop_llm_proxy()
+        except Exception:  # noqa: BLE001
+            log.exception("model proxy stop raised")
+
     def _teardown(self):
         """The stack comes down whenever a run ends, whatever the outcome. Never changes an entry's outcome."""
         if not self.stack:
             return
+        self._stop_proxy()
         try:
             if not self.host.teardown():
                 log.warning("stack teardown failed")
@@ -528,9 +539,11 @@ class Runner:
         if self.stack and entry.repo in review_session.stack_repos(self.cfg) and not self._stack_ready_or_clear():
             return
         self.queue.mark(entry.repo, entry.pr, entry.sha, "running")
+        llm = review_session.uses_llm(entry, self.cfg)
+        prep_kw = {"voicelog_master": True} if llm else {}
         try:
             run_dir = review_prepare.prepare(entry, self.host.gh, self.host.jira, self.host.run, self.runs_dir,
-                                             self.cfg["REVIEW_OWNER"], self.cfg["REVIEW_USER"])
+                                             self.cfg["REVIEW_OWNER"], self.cfg["REVIEW_USER"], **prep_kw)
         except review_prepare.PrepareError as e:
             log.warning("review of #%d: could not prepare inputs: %s", entry.pr, e)
             return self._fail(entry, "could not prepare inputs")
@@ -540,6 +553,16 @@ class Runner:
         except Exception:  # noqa: BLE001 - never leave the entry running
             log.exception("review of #%d: internal error while preparing", entry.pr)
             return self._fail(entry, "internal error")
+        if llm:
+            try:
+                started = self.host.start_llm_proxy(run_dir)
+            except Exception:  # noqa: BLE001
+                log.exception("review of #%d: model proxy start raised", entry.pr)
+                started = False
+            if not started:
+                self._stop_proxy()
+                self._remove_inputs(run_dir)
+                return self._fail(entry, "llm proxy did not start")
         out_path = os.path.join(run_dir, "session.json")
         try:
             argv = review_session.launch_argv(run_dir, entry, self.cfg)

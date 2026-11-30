@@ -138,6 +138,62 @@ class SystemHost:
             return False
         return True
 
+    PROXY_NAME = "prreview-llm-proxy"
+    PROXY_FILE = "/usr/local/lib/claude-agent/llm_alias_proxy.py"
+
+    def _docker(self, args, timeout=60):
+        r = subprocess.run(["docker"] + args, capture_output=True, text=True, timeout=timeout, cwd="/")
+        return r.returncode, (r.stderr or r.stdout)
+
+    def start_llm_proxy(self, run_dir):
+        """The model-name proxy as a container on prreview-net. It alone holds the staging key (mounted read-only from
+        a root-only file); the key's content is never read here, never in argv, env or a log. False on any failure."""
+        key_file = self.cfg.get("REVIEW_LLM_KEY_FILE") or os.path.join(
+            self.cfg["REVIEW_STATE_DIR"], self.owner, "staging-litellm-key")
+        try:
+            if not os.path.isfile(key_file):
+                log.warning("model proxy not started: no key file at %s", key_file)
+                return False
+            self._docker(["rm", "-f", self.PROXY_NAME])
+            llm_dir = os.path.join(run_dir, "llm")
+            os.makedirs(llm_dir, exist_ok=True)
+            os.chmod(llm_dir, 0o755)
+            rc, out = self._docker([
+                "run", "-d", "--name", self.PROXY_NAME, "--network", "prreview-net",
+                "--label", "claude-review.llm-proxy=1", "--memory", "256m", "--read-only", "--tmpfs", "/tmp",
+                "-v", "%s:/app/proxy.py:ro" % self.PROXY_FILE, "-v", "%s:/run/secrets/llm-key:ro" % key_file,
+                "-v", "%s:/var/log/llm-proxy" % llm_dir,
+                "-e", "LLM_PROXY_MAX_REQUESTS=%d" % int(self.cfg["REVIEW_LLM_MAX_REQUESTS"]),
+                "-e", "LLM_PROXY_MAX_TOKENS=%d" % int(self.cfg["REVIEW_LLM_MAX_TOKENS"]),
+                "-e", "LLM_PROXY_UPSTREAM=%s" % self.cfg["REVIEW_LLM_UPSTREAM"],
+                "python:3.12-slim", "python", "/app/proxy.py"], timeout=300)
+            if rc != 0:
+                log.warning("model proxy did not start: docker run exited %d: %s", rc, out.strip()[-200:])
+                self.stop_llm_proxy()
+                return False
+            probe = "import urllib.request;urllib.request.urlopen('http://127.0.0.1:4000/health')"
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                if self._docker(["exec", self.PROXY_NAME, "python", "-c", probe], timeout=15)[0] == 0:
+                    return True
+                time.sleep(1)
+            log.warning("model proxy did not answer /health within 20 s")
+            self.stop_llm_proxy()
+            return False
+        except Exception as e:  # noqa: BLE001 - never raise into the runner
+            log.warning("model proxy start failed: %s", type(e).__name__)
+            try:
+                self.stop_llm_proxy()
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+
+    def stop_llm_proxy(self):
+        try:
+            self._docker(["rm", "-f", self.PROXY_NAME])
+        except Exception as e:  # noqa: BLE001
+            log.warning("model proxy stop failed: %s", type(e).__name__)
+
     def uid(self, user):
         return pwd.getpwnam(user).pw_uid
 

@@ -140,7 +140,8 @@ def extract_tree(tar_path, dest):
         raise PrepareError("could not unpack the source archive (%s)" % type(e).__name__) from None
 
 
-def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutiman-review", cache_dir=None):
+def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutiman-review", cache_dir=None,
+            voicelog_master=False):
     name = entry.repo.split("/", 1)[1]
     sha7 = entry.sha[:7]
     as_owner = ["runuser", "-u", owner, "--"]
@@ -182,6 +183,18 @@ def prepare(entry, gh, jira, run, root, owner="dhrutiman", review_user="dhrutima
             os.remove(tar)
         except OSError:
             pass
+    if voicelog_master:   # the voiceLog stack an AudioVerse PR is run against: master, never the PR's own tree
+        vl = os.path.join(run_dir, "in", "voicelog-master")
+        os.makedirs(vl)
+        vtar = os.path.join(cache_dir, "voiceLog-master-%s.tar" % sha7)
+        own(["git", "-C", MIRRORS + "/voiceLog.git", "archive", "--format=tar", "--output=" + vtar, "refs/heads/master"])
+        try:
+            extract_tree(vtar, vl)
+        finally:
+            try:
+                os.remove(vtar)
+            except OSError:
+                pass
     # The PR's own Claude config is data, never config: a hook or MCP server in it would run in the review session.
     aside = os.path.join(run_dir, "in", "pr-claude")
     for item in (".claude", ".mcp.json"):

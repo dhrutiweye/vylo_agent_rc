@@ -62,6 +62,17 @@ class TestLoad(unittest.TestCase):
         cfg = self.write("REVIEW_REPOS=A/b , C/d,E/f\n")
         self.assertEqual(cfg["REVIEW_REPOS"], ["A/b", "C/d", "E/f"])
 
+    def test_llm_defaults_and_types(self):
+        cfg = rc.load(os.path.join(self.tmp.name, "nope.env"))
+        self.assertEqual(cfg["REVIEW_LLM_REPOS"], ["WeyeTech/AudioVerse"])
+        self.assertEqual(cfg["REVIEW_LLM_KEY_FILE"], "")
+        self.assertEqual(cfg["REVIEW_LLM_UPSTREAM"], "https://litellm.staging-we.com")
+        self.assertEqual((cfg["REVIEW_LLM_MAX_REQUESTS"], cfg["REVIEW_LLM_MAX_TOKENS"]), (400, 3000000))
+        cfg = self.write("REVIEW_LLM_REPOS=A/b , C/d\nREVIEW_LLM_MAX_REQUESTS=9\nREVIEW_LLM_MAX_TOKENS=x\n")
+        self.assertEqual(cfg["REVIEW_LLM_REPOS"], ["A/b", "C/d"])
+        self.assertEqual(cfg["REVIEW_LLM_MAX_REQUESTS"], 9)
+        self.assertEqual(cfg["REVIEW_LLM_MAX_TOKENS"], 3000000)   # a bad number keeps the default
+
     def test_partial_file_keeps_other_defaults(self):
         cfg = self.write("REVIEW_OWNER=someone\n")
         self.assertEqual(cfg["REVIEW_OWNER"], "someone")

@@ -113,6 +113,30 @@ class TestLaunchArgv(unittest.TestCase):
     def test_stack_off_sets_no_reason_either(self):
         self.assertFalse([e for e in self._env(LIMITS) if e.startswith("PR_STACK_OFF_REASON")])
 
+    def test_llm_repo_on_the_stack_gets_proxy_env_and_no_key(self):
+        class AV:
+            repo, pr, sha = "WeyeTech/AudioVerse", 333, SHA
+        limits = dict(LIMITS, REVIEW_STACK=True, REVIEW_STACK_REPOS=["WeyeTech/voiceLog", "WeyeTech/AudioVerse"],
+                      REVIEW_LLM_REPOS=["WeyeTech/AudioVerse"], REVIEW_LLM_KEY_FILE="/root/secret-key-file")
+        argv = rs.launch_argv("/srv/runs/x-333-abcdef1", AV, limits)
+        env = [argv[i + 1] for i, a in enumerate(argv) if a == "--setenv"]
+        self.assertIn("PR_STACK_PROJECT=prreview", env)
+        self.assertIn("AV_LLM_BASE_URL=http://prreview-llm-proxy:4000", env)
+        self.assertIn("AV_LLM_USAGE_LOG=/srv/runs/x-333-abcdef1/llm/usage.jsonl", env)
+        self.assertIn("VL_MASTER_DIR=/srv/runs/x-333-abcdef1/in/voicelog-master", env)
+        self.assertNotIn("secret-key-file", " ".join(argv))
+        self.assertFalse([e for e in env if "KEY" in e.upper().split("=")[0]])
+
+    def test_stack_repo_outside_llm_repos_gets_none_of_it(self):
+        limits = dict(LIMITS, REVIEW_STACK=True, REVIEW_LLM_REPOS=["WeyeTech/AudioVerse"])
+        env = self._env(limits)   # voiceLog
+        self.assertFalse([e for e in env if e.startswith(("AV_LLM", "VL_MASTER_DIR"))])
+
+    def test_llm_repos_parses_list_or_string_and_defaults(self):
+        self.assertEqual(rs.llm_repos({}), ["WeyeTech/AudioVerse"])
+        self.assertEqual(rs.llm_repos({"REVIEW_LLM_REPOS": "A/b"}), ["A/b"])
+        self.assertEqual(rs.llm_repos({"REVIEW_LLM_REPOS": ["A/b", "C/d"]}), ["A/b", "C/d"])
+
     def test_stack_off_sets_neither(self):
         for limits in (LIMITS, dict(LIMITS, REVIEW_STACK=False)):
             env = self._env(limits)
