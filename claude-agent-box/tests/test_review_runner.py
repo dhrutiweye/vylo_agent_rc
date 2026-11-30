@@ -116,6 +116,8 @@ class FakeHost:
             raise OSError("docker gone")
         return self.proxy_ok
 
+    llm_proxy_permanent_failure = ""
+
     def stop_llm_proxy(self):
         self.proxy_stops = getattr(self, "proxy_stops", 0) + 1
 
@@ -1167,6 +1169,31 @@ class TestLlmProxy(Base):
             self.runner.tick()
             self.assertGreater(self.stops(), before, "run %d" % i)
 
+    def test_missing_key_file_fails_at_once_without_retry(self):
+        self.host.proxy_ok = False
+        self.host.llm_proxy_permanent_failure = "key file missing"
+        self.queue_pr(AV)
+        self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.assertEqual(len(self.host.proxy_starts), 1)
+        self.assertTrue(any("llm proxy did not start: key file missing" in n for n in self.host.notes))
+        self.assertEqual([e.status for e in self.runner.queue.entries()], ["failed"])
+
+    def test_launch_failure_after_proxy_start_stops_the_proxy(self):
+        self.queue_pr(AV)
+        before = self.stops()
+        with mock.patch.object(rr.review_session, "launch_argv", side_effect=RuntimeError("x")):
+            self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.assertGreater(self.stops(), before)
+
+    def test_host_launch_raising_stops_the_proxy(self):
+        self.queue_pr(AV)
+        before = self.stops()
+        with mock.patch.object(self.host, "launch", side_effect=OSError("x")):
+            self.runner.tick()
+        self.assertGreater(self.stops(), before)
+
     def test_teardown_also_stops_the_proxy(self):
         before = self.stops()
         self.runner._teardown()
@@ -1219,7 +1246,7 @@ class TestSystemHostProxy(unittest.TestCase):
     def test_start_removes_old_then_runs_the_proven_command(self):
         self.assertTrue(self.start())
         self.assertEqual(self.calls[0], ["docker", "rm", "-f", "prreview-llm-proxy"])
-        run = self.calls[1]
+        run = [c for c in self.calls if c[1] == "run"][0]
         self.assertEqual(run[:3], ["docker", "run", "-d"])
         joined = " ".join(run)
         for want in ("--name prreview-llm-proxy", "--network prreview-net", "--label claude-review.llm-proxy=1",
@@ -1236,6 +1263,24 @@ class TestSystemHostProxy(unittest.TestCase):
         self.assertTrue(any(c[1] == "exec" and "/health" in " ".join(c) for c in self.calls))
         self.assertEqual(os.stat(os.path.join(self.run_dir, "llm")).st_mode & 0o777, 0o755)
 
+    def test_missing_network_is_created_with_compose_labels_before_run(self):
+        orig = self.fake_run
+        def run(argv, **kw):
+            self.calls.append(list(argv))
+            return mock.Mock(returncode=1 if argv[1:3] == ["network", "inspect"] else 0, stdout="", stderr="")
+        self.fake_run = run
+        self.assertTrue(self.start())
+        verbs = [c[1:3] for c in self.calls]
+        self.assertEqual(self.calls[verbs.index(["network", "create"])],
+                         ["docker", "network", "create", "--label", "com.docker.compose.project=prreview",
+                          "--label", "com.docker.compose.network=vylo-dev", "prreview-net"])
+        self.assertLess(verbs.index(["network", "create"]), [c[1] for c in self.calls].index("run"))
+
+    def test_existing_network_is_not_created(self):
+        self.assertTrue(self.start())
+        self.assertIn(["network", "inspect"], [c[1:3] for c in self.calls])
+        self.assertNotIn(["network", "create"], [c[1:3] for c in self.calls])
+
     def test_key_content_never_in_any_argv(self):
         self.start()
         self.assertNotIn(self.KEY, " ".join(" ".join(c) for c in self.calls))
@@ -1247,7 +1292,7 @@ class TestSystemHostProxy(unittest.TestCase):
         with open(os.path.join(d, "staging-litellm-key"), "w") as f:
             f.write(self.KEY)
         self.assertTrue(self.start())
-        self.assertIn("-v %s/staging-litellm-key:/run/secrets/llm-key:ro" % d, " ".join(self.calls[1]))
+        self.assertIn("-v %s/staging-litellm-key:/run/secrets/llm-key:ro" % d, " ".join([c for c in self.calls if c[1] == "run"][0]))
 
     def test_missing_key_file_is_false_and_names_the_file_not_content(self):
         os.remove(self.key)

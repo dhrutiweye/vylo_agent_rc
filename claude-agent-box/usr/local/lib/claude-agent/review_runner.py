@@ -487,13 +487,13 @@ class Runner:
             log.warning("could not copy the report for %s: %s", os.path.basename(run_dir), e)
             return None
 
-    def _fail(self, entry, reason):
+    def _fail(self, entry, reason, permanent=False):
         live = next((e for e in self.queue.entries()
                      if (e.repo, e.pr, e.sha) == (entry.repo, entry.pr, entry.sha) and e.status == "running"), None)
         if live is None:  # already ended some other way: nothing to retry or report
             return
         attempts = live.attempts
-        retry = attempts < MAX_ATTEMPTS
+        retry = attempts < MAX_ATTEMPTS and not permanent
         log.warning("review of #%d attempt %d failed (%s): %s", entry.pr, attempts,
                     "retrying" if retry else "giving up", reason)
         if retry:
@@ -562,6 +562,9 @@ class Runner:
             if not started:
                 self._stop_proxy()
                 self._remove_inputs(run_dir)
+                why = getattr(self.host, "llm_proxy_permanent_failure", "")
+                if why:   # a missing key file does not mend itself: no retry
+                    return self._fail(entry, "llm proxy did not start: " + why, permanent=True)
                 return self._fail(entry, "llm proxy did not start")
         out_path = os.path.join(run_dir, "session.json")
         try:
@@ -570,6 +573,7 @@ class Runner:
         except Exception:  # noqa: BLE001
             log.exception("review of #%d: internal error while starting", entry.pr)
             self.handle = None
+            self._stop_proxy()
             return self._fail(entry, "internal error")
         self.current_entry = entry
         self.state["current"] = {"repo": entry.repo, "pr": entry.pr, "sha": entry.sha, "run_dir": run_dir,

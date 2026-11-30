@@ -150,11 +150,18 @@ class SystemHost:
         a root-only file); the key's content is never read here, never in argv, env or a log. False on any failure."""
         key_file = self.cfg.get("REVIEW_LLM_KEY_FILE") or os.path.join(
             self.cfg["REVIEW_STATE_DIR"], self.owner, "staging-litellm-key")
+        self.llm_proxy_permanent_failure = ""
         try:
             if not os.path.isfile(key_file):
                 log.warning("model proxy not started: no key file at %s", key_file)
+                self.llm_proxy_permanent_failure = "key file missing"
                 return False
             self._docker(["rm", "-f", self.PROXY_NAME])
+            # prreview-net exists only while the stack's infra compose has run (down-all removes it): create it with the
+            # labels compose gives it, so the later `up-dir` reuses it instead of refusing a network it did not make
+            if self._docker(["network", "inspect", "prreview-net"])[0] != 0:
+                self._docker(["network", "create", "--label", "com.docker.compose.project=prreview",
+                              "--label", "com.docker.compose.network=vylo-dev", "prreview-net"])
             llm_dir = os.path.join(run_dir, "llm")
             os.makedirs(llm_dir, exist_ok=True)
             os.chmod(llm_dir, 0o755)
