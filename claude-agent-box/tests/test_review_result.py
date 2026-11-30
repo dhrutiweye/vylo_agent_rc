@@ -162,16 +162,21 @@ class TestChatText(unittest.TestCase):
                  decisions=[{"title": "New collection", "question": "is it needed?"},
                             {"title": "Flag default", "question": "on or off?"}])
         self.assertEqual(rr.chat_text(entry(), PR, r, False, link=LINK),
-                         "#749 Add folder rules by priyanshu — clean at a1b2c3d (ran on the stack)\n"
+                         "#749 Add folder rules (by priyanshu)\n"
+                         "Clean at a1b2c3d · ran on the stack\n"
+                         "\n"
                          "Decisions for you:\n"
                          "• New collection\n"
                          "• Flag default\n"
+                         "\n"
                          "Full review: " + LINK + "\n"
                          'Approving merges it. Reply "approve 749".')
 
     def test_clean_without_decisions_has_no_list(self):
         self.assertEqual(rr.chat_text(entry(), PR, good(), False, link=LINK),
-                         "#749 Add folder rules by priyanshu — clean at a1b2c3d (not run: stack not enabled yet)\n"
+                         "#749 Add folder rules (by priyanshu)\n"
+                         "Clean at a1b2c3d · not run: stack not enabled yet\n"
+                         "\n"
                          "Full review: " + LINK + "\n"
                          'Approving merges it. Reply "approve 749".')
 
@@ -180,10 +185,13 @@ class TestChatText(unittest.TestCase):
                                               {"title": "No ownership test", "detail": "GET /x/{id}"}])
         out = rr.chat_text(entry(), PR, r, False, link=LINK)
         self.assertEqual(out,
-                         "#749 Add folder rules by priyanshu — changes requested at a1b2c3d (not run: stack not enabled yet)\n"
+                         "#749 Add folder rules (by priyanshu)\n"
+                         "Changes requested at a1b2c3d · not run: stack not enabled yet\n"
+                         "\n"
                          "Blockers:\n"
                          "• Red CI\n"
                          "• No ownership test\n"
+                         "\n"
                          "Full review: " + LINK + "\n"
                          'If a blocker is wrong, reply "approve 749".')
         self.assertNotIn("make verify fails", out)   # the detail is behind the link
@@ -199,8 +207,8 @@ class TestChatText(unittest.TestCase):
         r = good(verdict="blocked", blockers=[{"title": "Race", "detail": "two writers"}])
         blocked = rr.chat_text(entry(), PR, r, False, own=True)
         self.assertNotIn("approve 749", blocked)
-        self.assertNotIn("changes requested", blocked)
-        self.assertIn("blockers posted as a comment", blocked)
+        self.assertNotIn("Changes requested", blocked)
+        self.assertIn("Blockers posted as a comment", blocked)
         self.assertIn("Would post: COMMENT", rr.chat_text(entry(), PR, r, True, own=True))
 
     def test_at_most_five_bullets_then_plus_k_more(self):
@@ -214,10 +222,10 @@ class TestChatText(unittest.TestCase):
                  blockers=[{"title": "A\nB " + "x" * 500, "detail": "d"}])
         out = rr.chat_text(entry(), {"title": "t\n" * 300, "author": "a" * 5000}, r, False)
         lines = out.splitlines()
-        self.assertEqual(len(lines), 5)
+        self.assertEqual(len(lines), 8)            # 2 head, blank, 2 blockers, blank, 2 tail
         self.assertTrue(all(len(l) <= 300 for l in lines))
-        self.assertTrue(lines[2].startswith("• A B x"))
-        self.assertTrue(lines[2].endswith("…"))
+        self.assertTrue(lines[4].startswith("• A B x"))
+        self.assertTrue(lines[4].endswith("…"))
         self.assertTrue(out.endswith('If a blocker is wrong, reply "approve 749".'))
 
     def test_dry_run_copy(self):
@@ -231,7 +239,7 @@ class TestChatText(unittest.TestCase):
     def test_always_under_the_chat_limit(self):
         out = rr.chat_text(entry(), PR, good(decisions=decs(400, long=True)), True)
         self.assertLessEqual(len(out), 3000)
-        self.assertLessEqual(len(out.splitlines()), 10)
+        self.assertLessEqual(len(out.splitlines()), 13)   # 2 head, blank, label + 5 + "more", blank, 2 tail
 
 
 class TestUnattendedDoc(unittest.TestCase):

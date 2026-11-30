@@ -133,10 +133,13 @@ def _cut(s, n):
 
 
 def chat_text(entry, pr, result, dry_run, own=False, link=None):
-    """The Chat message for Dhrutiman: a few short lines a phone screen can take in at a glance.
-        #<n> <title> by <author> — <verdict> at <sha7> (<ran or not>)
-        Blockers: | Decisions:
+    """The Chat message for Dhrutiman, in blocks separated by a blank line, read top to bottom:
+        #<n> <title> (by <author>)
+        <Changes requested | Clean | ...> at <sha7> · <ran on the stack | not run: why>
+
+        Blockers: | Decisions for you:
         • <title>                        (at most MAX_BULLETS, then "• +k more")
+
         Full review: <link>              (the posted review; the PR itself when nothing was posted)
         <the reply line>
     Only titles go in it; the detail is behind the link. Always under MAX_CHAT."""
@@ -146,26 +149,23 @@ def chat_text(entry, pr, result, dry_run, own=False, link=None):
     link = link or "https://github.com/%s/pull/%d" % (entry.repo, n)
     if blocked:
         items, label = [b["title"] for b in result["blockers"]], "Blockers:"
-        verdict = "blockers posted as a comment" if own else "changes requested"
+        verdict = "Blockers posted as a comment" if own else "Changes requested"
         reply = ("It is your own PR, so there is nothing to approve." if own
                  else 'If a blocker is wrong, reply "approve %d".' % n)
         post = "COMMENT" if own else "REQUEST_CHANGES"
     else:
         items, label = [d["title"] for d in result["decisions"]], "Decisions for you:"
-        verdict = "clean"
+        verdict = "Clean"
         reply = ("It is your own PR, so there is nothing to approve." if own
                  else 'Approving merges it. Reply "approve %d".' % n)
         post = "COMMENT"
     ran = "ran on the stack" if result["ran_on_stack"] else "not run: %s" % _cut(result["not_run_reason"], 80)
-    head = "%s#%d %s by %s — %s at %s (%s)" % ("[dry run] " if dry_run else "", n, _cut(pr.get("title", ""), MAX_HEAD),
-                                             _cut(pr.get("author", ""), 40), verdict, sha7, ran)
-    lines = [head]
+    blocks = [["%s#%d %s (by %s)" % ("[dry run] " if dry_run else "", n, _cut(pr.get("title", ""), MAX_HEAD),
+                                    _cut(pr.get("author", ""), 40)),
+               "%s at %s · %s" % (verdict, sha7, ran)]]
     if items:
-        lines.append(label)
         shown = items[:MAX_BULLETS]
-        lines += ["• " + _cut(t, MAX_TITLE) for t in shown]
-        if len(items) > len(shown):
-            lines.append("• +%d more" % (len(items) - len(shown)))
-    lines.append(("Would post: %s. PR: %s" % (post, link)) if dry_run else "Full review: " + link)
-    lines.append(reply)
-    return "\n".join(lines)[:MAX_CHAT]
+        more = ["• +%d more" % (len(items) - len(shown))] if len(items) > len(shown) else []
+        blocks.append([label] + ["• " + _cut(t, MAX_TITLE) for t in shown] + more)
+    blocks.append([("Would post: %s. PR: %s" % (post, link)) if dry_run else "Full review: " + link, reply])
+    return "\n\n".join("\n".join(b) for b in blocks)[:MAX_CHAT]

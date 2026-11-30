@@ -495,7 +495,7 @@ class TestRuns(Base):
         self.runner.tick(); self.finish(); self.runner.tick()
         self.assertEqual(self.host.gh.posted, [(REPO, 1, SHA, "COMMENT", "looks fine")])
         self.assertEqual(self.entries()[0][2], "done")
-        self.assertIn("clean at", self.host.notes[-1])
+        self.assertIn("Clean at", self.host.notes[-1])
         self.assertNotIn("[dry run]", self.host.notes[-1])
         self.assertIn("%s#1" % REPO, self.runner.offers._load())
         run_dir = self.state()["current"]
@@ -506,7 +506,7 @@ class TestRuns(Base):
         self.want(1)
         self.runner.tick(); self.finish(); self.runner.tick()
         self.assertEqual(self.host.gh.posted[0][3], "REQUEST_CHANGES")
-        self.assertIn("changes requested", self.host.notes[-1])
+        self.assertIn("Changes requested", self.host.notes[-1])
         self.assertEqual(self.runner.offers._load()["%s#1" % REPO]["blockers"], ["Race"])
 
     def test_chat_note_links_the_posted_review(self):
