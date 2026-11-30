@@ -180,6 +180,39 @@ to 6 above first, the trace included, so you know what to exercise. Then:
 but nothing could be exercised, write `false` with the "nothing exercisable" reason. Everything you
 did not exercise is reasoned, and you say so.
 
+## AudioVerse PRs
+
+For a `WeyeTech/AudioVerse` PR the stack is on, and `AV_LLM_BASE_URL` is set when a model proxy is running. Set
+`S=/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts`. Do steps 1 to 6 first, as for any PR.
+
+**Level 1, every AudioVerse PR.** For each changed `apps/*`, run that app's own tests:
+```
+$S/av-test.sh "$REVIEW_RUN_DIR/in/src" <app> > "$PR_REVIEW_WORK/av-test-<app>.log" 2>&1; tail -n 30 "$PR_REVIEW_WORK/av-test-<app>.log"
+```
+Run it in the background and poll if it is slow. It prints the pytest summary. Errors from tests that need Docker
+(testcontainers) are expected: say they were not run, never report them as a finding. Exit 3 means "not run:
+dependency install failed": say so; that is a harness problem, not a PR finding. For each blocker you suspect, write
+a small probe test (a `.py` file under `$PR_REVIEW_WORK`) and run it alone:
+`$S/av-test.sh "$REVIEW_RUN_DIR/in/src" <app> $PR_REVIEW_WORK/probe_x.py --only tests/review_probes/probe_x.py`.
+Probes never go into the PR or the review as files; quote the result.
+
+**Level 2, when `apps/vylo_chat` changed and `AV_LLM_BASE_URL` is set.** The chat API runs against a real model
+through the review proxy, on the voiceLog master stack.
+1. `$S/av-chat.sh up "$REVIEW_RUN_DIR/in/src" pr<N> [KEY=VAL ...] > "$PR_REVIEW_WORK/av-up.log" 2>&1 &`, then poll
+   the log for `ready` (it builds an image and can take several minutes). Pass the PR's own new flags as `KEY=VAL`, in
+   the states its rollout plan names (flag off, then on). Run `up` again with the other state to switch; it replaces
+   the API and keeps the stack.
+2. If the PR ships an eval script, run it: `$S/av-chat.sh script scripts/<name>.py [args]` (path inside
+   `apps/vylo_chat`). Otherwise ask your own questions about the change: `$S/av-chat.sh ask "<question>" [capability]`.
+3. `$S/av-chat.sh usage`, then `$S/av-chat.sh down` (and `pr-stack.sh down-all` at the end, as always).
+
+The report's Impact names **every stand-in model** `usage` lists and says the numbers (accuracy, latency, cost) are
+**not prod's**. It gives the run's cost and call count from `usage`. A number measured on a stand-in is measured, but
+only for that stand-in.
+
+`apps/ai_work_flow`, `scheduler` and `eval_harness` get Level 1 only; say "not run live: needs S3 and LangSmith".
+Never read `/run/secrets`, and never `docker inspect` or `docker exec` the proxy container (`prreview-llm-proxy`).
+
 ## What you write
 
 You write **only** two files, in `$REVIEW_RUN_DIR/out/`. Never post, comment, push, commit, approve, or write
@@ -194,7 +227,7 @@ One JSON object with exactly these top-level keys, and no others:
 - `ran_on_stack`: `true` only when the stack came up and at least one request ran against it, else `false`.
 - `not_run_reason`: `null` when `ran_on_stack` is true. Otherwise exactly one of `"stack not enabled yet"` (stack
   off), the text of `$PR_STACK_OFF_REASON` (`"no test stack for <repo>"`, when it is set), `"stack did not start: <service or step>"`, `"build failed: <one line>"` or
-  `"nothing exercisable on the stack: <why>"` (`up-dir` succeeded but no request could exercise the change, for
+  `"tests only: no live run for <app>"` (an AudioVerse app with no live path: only Level 1 ran), `"nothing exercisable on the stack: <why>"` (`up-dir` succeeded but no request could exercise the change, for
   example only settings endpoints or pipeline-only behaviour). Never empty when `false`.
 - `blockers`: a list of `{"title": <at most 120 characters>, "detail": <text>}`.
 - `decisions`: a list of `{"title": <at most 120 characters>, "question": <a question to the author>}`.

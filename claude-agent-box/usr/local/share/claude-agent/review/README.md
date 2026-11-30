@@ -35,3 +35,12 @@ Risk R1b: docker is root-equivalent on this box, and the review user can now use
 - You may send "review <link>" for your own PR, a draft included. GitHub lets nobody approve or request changes on
   their own PR, so it is posted as a comment and nothing is offered to approve. Colleagues still cannot queue your
   PRs, and the poll never re-reviews them on its own (a push during the review you asked for is still reviewed).
+
+## AudioVerse runs
+
+An AudioVerse PR is reviewed with its tests run (`av-test.sh`, Level 1, every changed `apps/*`, no keys). A PR that changes `apps/vylo_chat` also gets the chat API run against a real model (`av-chat.sh`, Level 2) on the voiceLog **master** stack.
+
+- The model key is the staging gateway key in `<REVIEW_STATE_DIR>/<owner>/staging-litellm-key` (root, mode 600), or the file `REVIEW_LLM_KEY_FILE` names. Only the runner reads it. It reaches the proxy container read-only; the review session and the PR's containers get a dummy key.
+- Calls go through `prreview-llm-proxy`, which renames prod's `claude-*` models to the staging gateway's names. Some are **stand-ins** (Haiku 5.5 runs as Haiku 4.5, Sonnet 5.5 as Sonnet 5, Opus 5.5 as Opus 4.8), and every report says its numbers are not prod's. Each run is capped (400 calls, 3,000,000 tokens).
+- `$run_dir/llm/usage.jsonl` has one line per call; `av-chat.sh usage` sums it. A run like #333 cost about $0.06.
+- `ai_work_flow`, `scheduler` and `eval_harness` are tests only: they need S3 and LangSmith for a live run.
