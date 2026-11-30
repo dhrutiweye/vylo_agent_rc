@@ -119,6 +119,8 @@ class Proxy:
         u = urlparse(upstream)
         if u.scheme not in ("http", "https") or not u.hostname:
             raise ValueError("LLM_PROXY_UPSTREAM must be an http(s) URL")
+        if u.path not in ("", "/"):
+            raise ValueError("LLM_PROXY_UPSTREAM must not have a path")
         self.scheme, self.host, self.port = u.scheme, u.hostname, u.port
         self.key = key
         self.usage_log = usage_log
@@ -131,9 +133,12 @@ class Proxy:
 
     def log(self, row: dict) -> None:
         line = json.dumps(row, sort_keys=True) + "\n"
-        with self._log_lock:
-            with open(self.usage_log, "a", encoding="utf-8") as f:
-                f.write(line)
+        try:
+            with self._log_lock:
+                with open(self.usage_log, "a", encoding="utf-8") as f:
+                    f.write(line)
+        except OSError as exc:
+            sys.stderr.write("llm-proxy: usage log write failed (%s): %s" % (type(exc).__name__, line))
 
 
 def make_handler(proxy: Proxy):
@@ -194,6 +199,9 @@ def make_handler(proxy: Proxy):
             t0 = time.time()
             inp = out = 0
             status = 502
+            sent = False  # response head is on the wire: never write a second response
+            conn = None
+            err: dict = {}
             try:
                 conn = proxy.connect()
                 conn.request("POST", path, body=body, headers=headers)
@@ -202,44 +210,66 @@ def make_handler(proxy: Proxy):
                 self.send_response(resp.status)
                 ctype = resp.getheader("content-type") or "application/json"
                 self.send_header("content-type", ctype)
-                streaming = "text/event-stream" in ctype
-                if streaming:
+                if "text/event-stream" in ctype:
                     self.send_header("transfer-encoding", "chunked")
                     self.send_header("cache-control", "no-cache")
-                    self.end_headers()
-                    for line in iter(resp.readline, b""):
-                        i, o = usage_from_sse_line(line)
-                        inp, out = max(inp, i) if i else inp, max(out, o) if o else out
-                        self._send(b"%x\r\n%s\r\n" % (len(line), line))
+                    sent = True
+                    self._end_headers()
+                    pending = b""
+                    # read1 raises IncompleteRead on a truncated body (readline() hides it as EOF)
+                    for piece in iter(lambda: resp.read1(8192), b""):
+                        pending += piece
+                        *lines, pending = pending.split(b"\n")
+                        for line in lines:
+                            i, o = usage_from_sse_line(line)
+                            inp, out = max(inp, i) if i else inp, max(out, o) if o else out
+                        self._send(b"%x\r\n%s\r\n" % (len(piece), piece))
+                    i, o = usage_from_sse_line(pending)
+                    inp, out = max(inp, i) if i else inp, max(out, o) if o else out
                     self._send(b"0\r\n\r\n")
                 else:
                     data = resp.read()
                     inp, out = usage_from_json(data)
                     self.send_header("content-length", str(len(data)))
-                    self.end_headers()
+                    sent = True
+                    self._end_headers()
                     self._send(data)
-                conn.close()
             except ClientGone:
-                self.close_connection = True
-                conn.close()
-                proxy.budget.spend(inp + out)
-                proxy.log({"ts": t0, "path": path, "requested": requested, "upstream": upstream_model,
-                           "substituted": substituted, "status": status, "input_tokens": inp,
-                           "output_tokens": out, "client_disconnected": True,
-                           "ms": int((time.time() - t0) * 1000)})
-                return None
+                err = {"client_disconnected": True}
             except (OSError, http.client.HTTPException) as exc:
-                proxy.log({"ts": t0, "path": path, "requested": requested, "upstream": upstream_model,
-                           "status": 502, "error": type(exc).__name__})
-                try:
-                    return self._plain(502, "llm proxy: upstream unreachable")
-                except OSError:
-                    return None
+                err = {"upstream_error": type(exc).__name__}
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+            if err:
+                self.close_connection = True
+                if not sent:
+                    try:
+                        self._plain(502, "llm proxy: upstream unreachable")
+                    except OSError:
+                        pass
             proxy.budget.spend(inp + out)
-            proxy.log({"ts": t0, "path": path, "requested": requested, "upstream": upstream_model,
-                       "substituted": substituted, "status": status, "input_tokens": inp,
-                       "output_tokens": out, "ms": int((time.time() - t0) * 1000)})
+            row = {"ts": t0, "path": path, "requested": requested, "upstream": upstream_model,
+                   "substituted": substituted, "status": status, "input_tokens": inp,
+                   "output_tokens": out, "ms": int((time.time() - t0) * 1000)}
+            row.update(err)
+            proxy.log(row)
             return None
+
+        def _end_headers(self) -> None:
+            try:
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                raise ClientGone() from exc
+
+        def _not_found(self):
+            self.close_connection = True
+            return self._plain(404, "not found")
+
+        do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _not_found
 
     return Handler
 
@@ -256,6 +286,13 @@ def main() -> int:
     budget = Budget(int(os.environ.get("LLM_PROXY_MAX_REQUESTS", "400")),
                     int(os.environ.get("LLM_PROXY_MAX_TOKENS", "3000000")))
     proxy = Proxy(upstream, key, usage_log, budget)
+    try:
+        with open(usage_log, "a", encoding="utf-8"):
+            pass
+    except OSError as exc:
+        print("llm-proxy: usage log %s is not writable: %s" % (usage_log, exc.strerror or type(exc).__name__),
+              file=sys.stderr)
+        return 1
     port = int(os.environ.get("LLM_PROXY_PORT", "4000"))
     server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(proxy))
     print("llm-proxy: listening on %d, upstream %s" % (port, upstream), file=sys.stderr)

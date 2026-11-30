@@ -44,6 +44,17 @@ class FakeUpstream:
                 n = int(self.headers.get("content-length") or 0)
                 outer.seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
                                    "body": json.loads(self.rfile.read(n))})
+                if outer.mode == "drop":
+                    ev = outer.events[0]
+                    self.send_response(200)
+                    self.send_header("content-type", "text/event-stream")
+                    self.send_header("transfer-encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(ev), ev))
+                    self.wfile.flush()
+                    self.close_connection = True
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
                 if outer.mode == "sse":
                     self.send_response(200)
                     self.send_header("content-type", "text/event-stream")
@@ -221,6 +232,44 @@ class TestEndToEnd(ProxyCase):
         self.assertEqual(row["status"], 502)
         self.assertNotIn(KEY, self.raw_log())
 
+    def test_upstream_drops_mid_stream(self):
+        self.up.mode = "drop"
+        body = json.dumps({"model": "claude-haiku-5-5"})
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/v1/messages", body=body, headers={"content-type": "application/json"})
+        r = c.getresponse()
+        try:
+            data = r.read()
+        except http.client.IncompleteRead as e:  # the stream ends unterminated: the client can tell
+            data = e.partial
+        c.close()
+        self.assertEqual(r.status, 200)
+        self.assertIn(b"message_start", data)
+        self.assertNotIn(b"502", data)
+        self.assertNotIn(b"llm proxy", data)
+        row = self.wait_rows(1)[0]
+        self.assertEqual(row["status"], 200)
+        self.assertEqual(row["input_tokens"], 15)
+        self.assertIn("upstream_error", row)
+        self.assertEqual(self.budget.tokens, 16)
+
+    def test_client_key_not_forwarded(self):
+        self.post()
+        h = self.up.seen[0]["headers"]
+        self.assertNotIn("dummy", json.dumps(h))
+
+    def test_unwritable_log_still_serves(self):
+        self.proxy.usage_log = os.path.join(self.tmp.name, "no", "such", "dir", "usage.jsonl")
+        r, data = self.post()
+        self.assertEqual(r.status, 200)
+        self.assertEqual(json.loads(data)["id"], "x")
+
+    def test_other_methods_404(self):
+        for m in ("PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            c.request(m, "/v1/messages"); r = c.getresponse(); r.read(); c.close()
+            self.assertEqual(r.status, 404, m)
+
     def test_client_disconnect_mid_stream(self):
         self.up.mode = "sse"; self.up.delay = 0.15
         body = json.dumps({"model": "claude-sonnet-4-6", "stream": True}).encode()
@@ -234,6 +283,34 @@ class TestEndToEnd(ProxyCase):
         self.assertNotEqual(rows[0]["status"], 502)
         r, _ = self.post(model="claude-sonnet-4-6")  # proxy still serves
         self.assertEqual(r.status, 200)
+
+
+class TestUpstreamUrl(unittest.TestCase):
+    def test_path_rejected(self):
+        with self.assertRaises(ValueError):
+            lp.Proxy("https://h/litellm", KEY, "/dev/null", lp.Budget(1, 1))
+        lp.Proxy("https://h/", KEY, "/dev/null", lp.Budget(1, 1))
+        lp.Proxy("https://h", KEY, "/dev/null", lp.Budget(1, 1))
+
+
+class TestTokenCeiling(ProxyCase):
+    def test_token_ceiling_429(self):
+        self.budget.max_tokens = 8
+        r1, _ = self.post()  # spends 5+3
+        r2, body = self.post()
+        self.assertEqual((r1.status, r2.status), (200, 429))
+        self.assertIn(b"token ceiling", body)
+        self.assertEqual(len(self.up.seen), 1)
+
+
+class TestUnwritableLog(ProxyCase):
+    max_requests = 1
+
+    def test_429_still_sent(self):
+        self.proxy.usage_log = os.path.join(self.tmp.name, "no", "dir", "usage.jsonl")
+        r1, _ = self.post()
+        r2, _ = self.post()
+        self.assertEqual((r1.status, r2.status), (200, 429))
 
 
 class TestCeiling(ProxyCase):
