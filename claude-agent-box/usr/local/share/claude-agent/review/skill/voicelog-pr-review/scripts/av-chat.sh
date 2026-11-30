@@ -54,7 +54,7 @@ cmd_up() {
     -e ANTHROPIC_API_KEY=via-review-proxy -e "ANTHROPIC_BASE_URL=$AV_LLM_BASE_URL"
     -e "LITELLM_BASE_URL=$AV_LLM_BASE_URL" -e LITELLM_API_KEY=via-review-proxy
     -e VYLO_CHAT_DEFAULT_MODEL=sonnet -e LANGSMITH_TRACING=false)
-  docker run --rm --label "$LABEL" --network prreview-net --memory 512m --pids-limit 512 -e "DATABASE_URL=$DBURL" -e MIGRATE_RUN_ALEMBIC=true \
+  docker run --rm --label "$LABEL" --network prreview-net --memory 512m --pids-limit 512 "${envs[@]}" -e MIGRATE_RUN_ALEMBIC=true \
     "$img" python -m vylo_chat.store.migrate >"$WORK/av-chat-migrate.log" 2>&1 || { tail -n 20 "$WORK/av-chat-migrate.log" >&2; die "migrate failed"; }
   docker rm -f "$API" >/dev/null 2>&1
   docker run -d --name "$API" --label "$LABEL" --network prreview-net --memory 1g --pids-limit 512 -p 127.0.0.1:28058:8080 \

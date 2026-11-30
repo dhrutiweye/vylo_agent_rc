@@ -90,6 +90,7 @@ mkdir -p "$T/elsewhere"; ( cd "$T/elsewhere" && : >"$STUB_LOG"; env_av bash "$T/
 STUB_CURL_FAIL=admin chat up "$T/src" t1 ASK_TESTING_CHIPS=false ASK_FOO_BAR=1
 grep -q 'postgres:16-alpine' "$STUB_LOG" && grep -q 'network-alias vylo-chat-postgres' "$STUB_LOG" && grep -q 'prreview-vylo-chat-postgres' "$STUB_LOG"; ok $? "chat postgres started with its alias"
 grep -q 'MIGRATE_RUN_ALEMBIC=true .*python -m vylo_chat.store.migrate' "$STUB_LOG"; ok $? "migrate runs once"
+grep "python -m vylo_chat.store.migrate" "$STUB_LOG" | grep -q "ANTHROPIC_BASE_URL=http://prreview-llm-proxy:4000"; ok $? "migrate gets the model env (load_config needs a provider to boot)"
 A=$(grep '^docker run -d .*prreview-vylo-chat-api' "$STUB_LOG")
 echo "$A" | grep -q -- '-p 127.0.0.1:28058:8080' && echo "$A" | grep -q -- '--memory 1g'; ok $? "api published on 127.0.0.1:28058, 1g"
 for e in 'DATABASE_URL=postgresql://vylo:vylo@vylo-chat-postgres:5432/vylo_chat' 'REDIS_URL=redis://prreview-redis-1:6379/5' 'VYLO_ADMIN=http://prreview-admin-1:8080/admin' 'VYLO_AUTH_MODE=introspect' 'VYLO_CHAT_RESPONDER=agent' 'WORKER_IN_PROCESS=true' 'ASK_TENANTS=' 'ASK_TESTING_CHIPS=true' 'ASK_QUESTIONS_PER_HOUR=200' 'DAILY_COST_CAP_USD=5' 'RUN_MAX_COST_USD=0.75' 'ANTHROPIC_API_KEY=via-review-proxy' 'ANTHROPIC_BASE_URL=http://prreview-llm-proxy:4000' 'LITELLM_BASE_URL=http://prreview-llm-proxy:4000' 'LITELLM_API_KEY=via-review-proxy' 'VYLO_CHAT_DEFAULT_MODEL=sonnet' 'LANGSMITH_TRACING=false'; do
