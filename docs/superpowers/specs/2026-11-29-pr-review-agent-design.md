@@ -54,6 +54,8 @@ Anti-goals (failure even if it "works")
 | D9 | What triggers a review | **Two ways in.** (1) **Push, priority 1:** a colleague asks Dhrutiman's agent to review a PR, from their agent or from Google Chat, through the box. (2) **Pull, every 30 minutes:** open PRs that name `dhrutiweye` as a requested reviewer. Team-only requests (`@WeyeTech/Vylo_reviewer`) do not count | Team requests count; pull only |
 | D10 | His override of the frontend-approval blocker | Allowed, like any blocker (D7). The confirmation names the breaking change, and he takes on telling the frontend owner | Runner refuses until frontend approves |
 | D11 | A bug found by reading (29 Nov, after the #779 comparison) | **A concrete correctness bug blocks**: file and line, the breaking case, what it does and what it should do. Reviews run on Opus, high effort, with a trace-every-change step | Only the five kinds; a bug found by reading stays a suggestion |
+| D12 | AudioVerse PRs (30 Nov: "without testing AudioVerse the review is useless") | **Run them, with a real model** (§8.7). Amends C2 for AudioVerse runs only | Reading only |
+| D13 | Which model key (30 Nov) | **Reuse an existing staging LiteLLM key** (his local `apps/vylo_chat/.env` one), with no separate budget cap; the proxy's per-run ceilings are the only spend limit | A new reviewer-only key capped at $10 or $25 a day |
 
 Read "atmo blocker" in the request as "a blocker".
 
@@ -367,6 +369,37 @@ about 6 minutes.
 - The box's standing rule changes from "agents never approve" to "an agent never approves. The review runner
   approves one commit, on its owner's Chat yes". Record this in the box `CLAUDE.md` and `context.md`, and as an
   ADR in the agent-box repo.
+
+### 8.7 AudioVerse runs (D12, D13)
+
+AudioVerse CI runs no tests (sonar, Jira, labels and the secret scan only), so a review's own run is the only
+place a PR's tests run before merge. About 60% of AudioVerse PRs touch `apps/vylo_chat`, about 40%
+`apps/ai_work_flow` (last 40 PRs, 30 Nov).
+
+- **Level 1, every AudioVerse PR, no keys.** Each changed `apps/*` app's own test suite, plus probe tests the
+  review writes to prove or kill its own findings, in a throwaway container: no tokens, no Docker socket (tests
+  that need testcontainers are reported as not run). Probes live in the run's scratch copy, never in the PR.
+- **Level 2, `apps/vylo_chat` PRs, real model.** The voiceLog **master** stack (`up-dir` from the mirror), the
+  PR's chat API on it with its own Postgres, then the PR's eval script if it has one, and the review's own
+  questions through the API otherwise. Proven by hand on 30 Nov with #333.
+- **`apps/ai_work_flow` live runs: not yet.** They need S3 (the transcript) and LangSmith (the classifier prompt),
+  which is a separate decision.
+
+**The model proxy (`llm_alias_proxy.py`).** The staging gateway publishes Claude only under Bedrock names
+(`bedrock-global-anthropic-claude-sonnet-4-6`, …); AudioVerse asks for prod's `claude-*` names. The runner (root)
+starts a stdlib proxy container on `prreview-net` that renames the model, adds the key and forwards. The PR's
+containers get a dummy key and the proxy's address, so the PR's code never holds the key.
+- Only `POST /v1/messages` and `/v1/chat/completions`; no host port.
+- Per run: at most 400 calls and 3,000,000 tokens, then 429.
+- One JSON line per call (model asked for, model used, tokens, ms), so the report can say what it cost and which
+  model answered.
+- **Stand-ins:** `claude-haiku-5-5` → Haiku 4.5, `claude-sonnet-5-5` → Sonnet 5, `claude-opus-5-5` → Opus 4.8. A
+  number measured on a stand-in (intent accuracy, latency, cost) is not prod's; every report says so.
+- The key lives at `/var/lib/claude-review/<owner>/staging-litellm-key` (root, 600) and reaches only the proxy
+  container, read-only.
+- **Known exposure, accepted (D13):** anyone in the `docker` group, the review user included, can read the key by
+  inspecting the proxy container. C1 still holds for the review session's own environment, files and command
+  lines. There is no budget cap on the key itself.
 
 ## 9. Open risks
 
