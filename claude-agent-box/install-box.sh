@@ -45,6 +45,7 @@ put 644 usr/local/lib/claude-agent/review_result.py
 put 644 usr/local/lib/claude-agent/review_approve.py
 put 644 usr/local/lib/claude-agent/review_runner.py
 put 644 usr/local/lib/claude-agent/review_config.py
+put 644 usr/local/lib/claude-agent/llm_alias_proxy.py
 # PR review runner: the docs, the schema and the skill copy that add-review-user.sh gives the review user
 put 644 usr/local/share/claude-agent/review/README.md
 put 644 usr/local/share/claude-agent/review/UNATTENDED.md

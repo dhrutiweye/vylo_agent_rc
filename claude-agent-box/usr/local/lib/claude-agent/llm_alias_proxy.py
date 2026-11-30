@@ -110,6 +110,10 @@ class Budget:
             self.tokens += tokens
 
 
+class ClientGone(Exception):
+    """The caller closed its connection while we were writing to it."""
+
+
 class Proxy:
     def __init__(self, upstream: str, key: str, usage_log: str, budget: Budget) -> None:
         u = urlparse(upstream)
@@ -138,6 +142,13 @@ def make_handler(proxy: Proxy):
 
         def log_message(self, fmt, *args):  # no access log: paths only, never bodies
             sys.stderr.write("llm-proxy %s\n" % (fmt % args))
+
+        def _send(self, data: bytes) -> None:
+            try:
+                self.wfile.write(data)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                raise ClientGone() from exc
 
         def _plain(self, code: int, text: str) -> None:
             body = text.encode()
@@ -199,16 +210,24 @@ def make_handler(proxy: Proxy):
                     for line in iter(resp.readline, b""):
                         i, o = usage_from_sse_line(line)
                         inp, out = max(inp, i) if i else inp, max(out, o) if o else out
-                        self.wfile.write(b"%x\r\n%s\r\n" % (len(line), line))
-                        self.wfile.flush()
-                    self.wfile.write(b"0\r\n\r\n")
+                        self._send(b"%x\r\n%s\r\n" % (len(line), line))
+                    self._send(b"0\r\n\r\n")
                 else:
                     data = resp.read()
                     inp, out = usage_from_json(data)
                     self.send_header("content-length", str(len(data)))
                     self.end_headers()
-                    self.wfile.write(data)
+                    self._send(data)
                 conn.close()
+            except ClientGone:
+                self.close_connection = True
+                conn.close()
+                proxy.budget.spend(inp + out)
+                proxy.log({"ts": t0, "path": path, "requested": requested, "upstream": upstream_model,
+                           "substituted": substituted, "status": status, "input_tokens": inp,
+                           "output_tokens": out, "client_disconnected": True,
+                           "ms": int((time.time() - t0) * 1000)})
+                return None
             except (OSError, http.client.HTTPException) as exc:
                 proxy.log({"ts": t0, "path": path, "requested": requested, "upstream": upstream_model,
                            "status": 502, "error": type(exc).__name__})

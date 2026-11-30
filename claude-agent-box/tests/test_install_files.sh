@@ -67,7 +67,7 @@ for f in claude-review-runner review-exec request-review add-review-user.sh set-
   [ -x "$R/usr/local/bin/$f" ]; ok $? "bin $f is executable in the bundle"
 done
 grep -E 'claude-review-runner( |;)' "$I" | grep -q 'put 755'; ok $? "review bins installed mode 755"
-for f in review_queue review_github review_prepare review_session review_result review_approve review_runner review_config; do
+for f in review_queue review_github review_prepare review_session review_result review_approve review_runner review_config llm_alias_proxy; do
   grep -qxF "put 644 usr/local/lib/claude-agent/$f.py" "$I"; ok $? "install-box.sh installs $f.py mode 644"
   [ -f "$R/usr/local/lib/claude-agent/$f.py" ]; ok $? "$f.py exists"
 done
