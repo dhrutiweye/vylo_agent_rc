@@ -44,6 +44,16 @@ class FakeUpstream:
                 n = int(self.headers.get("content-length") or 0)
                 outer.seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
                                    "body": json.loads(self.rfile.read(n))})
+                if outer.mode == "truncate":
+                    self.send_response(200)
+                    self.send_header("content-type", "application/json")
+                    self.send_header("content-length", "100")
+                    self.end_headers()
+                    self.wfile.write(b'{"id":"x"')
+                    self.wfile.flush()
+                    self.close_connection = True
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
                 if outer.mode == "drop":
                     ev = outer.events[0]
                     self.send_response(200)
@@ -252,6 +262,15 @@ class TestEndToEnd(ProxyCase):
         self.assertEqual(row["input_tokens"], 15)
         self.assertIn("upstream_error", row)
         self.assertEqual(self.budget.tokens, 16)
+
+    def test_upstream_truncates_non_streamed_body(self):
+        self.up.mode = "truncate"
+        r, data = self.post()
+        self.assertEqual(r.status, 502)
+        self.assertIn(b"upstream", data)
+        row = self.wait_rows(1)[0]
+        self.assertEqual(row["status"], 502)
+        self.assertIn("upstream_error", row)
 
     def test_client_key_not_forwarded(self):
         self.post()

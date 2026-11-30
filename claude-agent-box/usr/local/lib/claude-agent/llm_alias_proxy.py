@@ -206,11 +206,16 @@ def make_handler(proxy: Proxy):
                 conn = proxy.connect()
                 conn.request("POST", path, body=body, headers=headers)
                 resp = conn.getresponse()
+                ctype = resp.getheader("content-type") or "application/json"
+                streaming = "text/event-stream" in ctype
+                if not streaming:
+                    # read it all before replying: a truncated body must become a clean 502
+                    data = resp.read()
+                    inp, out = usage_from_json(data)
                 status = resp.status
                 self.send_response(resp.status)
-                ctype = resp.getheader("content-type") or "application/json"
                 self.send_header("content-type", ctype)
-                if "text/event-stream" in ctype:
+                if streaming:
                     self.send_header("transfer-encoding", "chunked")
                     self.send_header("cache-control", "no-cache")
                     sent = True
@@ -228,8 +233,6 @@ def make_handler(proxy: Proxy):
                     inp, out = max(inp, i) if i else inp, max(out, o) if o else out
                     self._send(b"0\r\n\r\n")
                 else:
-                    data = resp.read()
-                    inp, out = usage_from_json(data)
                     self.send_header("content-length", str(len(data)))
                     sent = True
                     self._end_headers()
