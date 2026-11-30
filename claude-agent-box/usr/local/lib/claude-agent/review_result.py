@@ -132,13 +132,15 @@ def _cut(s, n):
     return s if len(s) <= n else s[: n - 1].rstrip() + "…"
 
 
-def chat_text(entry, pr, result, dry_run, own=False, link=None):
+def chat_text(entry, pr, result, dry_run, own=False, link=None, report=None):
     """The Chat message for Dhrutiman, in blocks separated by a blank line, read top to bottom:
         #<n> <title> (by <author>)
         <Changes requested | Clean | ...> at <sha7> · <ran on the stack | not run: why>
 
         Blockers: | Decisions for you:
-        • <title>                        (at most MAX_BULLETS, then "• +k more")
+            1. <title>                   (at most MAX_BULLETS, then "    +k more")
+
+        Report: ~/<report>               (when the report was copied to the owner's home)
 
         Full review: <link>              (only when there is a posted review to link to)
         <the reply line>
@@ -164,8 +166,10 @@ def chat_text(entry, pr, result, dry_run, own=False, link=None):
                "%s at %s · %s" % (verdict, sha7, ran)]]
     if items:
         shown = items[:MAX_BULLETS]
-        more = ["• +%d more" % (len(items) - len(shown))] if len(items) > len(shown) else []
-        blocks.append([label] + ["• " + _cut(t, MAX_TITLE) for t in shown] + more)
+        more = ["    +%d more" % (len(items) - len(shown))] if len(items) > len(shown) else []
+        blocks.append([label] + ["    %d. %s" % (i, _cut(t, MAX_TITLE)) for i, t in enumerate(shown, 1)] + more)
+    if report:
+        blocks.append(["Report: ~/" + _cut(report, 200)])
     tail = ["Would post: %s." % post] if dry_run else (["Full review: " + link] if link else [])
     blocks.append(tail + [reply])
     return "\n\n".join("\n".join(b) for b in blocks)[:MAX_CHAT]

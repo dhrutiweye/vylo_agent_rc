@@ -166,8 +166,8 @@ class TestChatText(unittest.TestCase):
                          "Clean at a1b2c3d · ran on the stack\n"
                          "\n"
                          "Decisions for you:\n"
-                         "• New collection\n"
-                         "• Flag default\n"
+                         "    1. New collection\n"
+                         "    2. Flag default\n"
                          "\n"
                          "Full review: " + LINK + "\n"
                          'Approving merges it. Reply "approve 749".')
@@ -189,12 +189,19 @@ class TestChatText(unittest.TestCase):
                          "Changes requested at a1b2c3d · not run: stack not enabled yet\n"
                          "\n"
                          "Blockers:\n"
-                         "• Red CI\n"
-                         "• No ownership test\n"
+                         "    1. Red CI\n"
+                         "    2. No ownership test\n"
                          "\n"
                          "Full review: " + LINK + "\n"
                          'If a blocker is wrong, reply "approve 749".')
         self.assertNotIn("make verify fails", out)   # the detail is behind the link
+
+    def test_report_sits_between_the_list_and_the_link(self):
+        r = good(verdict="blocked", blockers=[{"title": "Race", "detail": "d"}])
+        out = rr.chat_text(entry(), PR, r, False, link=LINK, report=".cache/pr-reviews/x/report.md")
+        self.assertIn("    1. Race\n\nReport: ~/.cache/pr-reviews/x/report.md\n\nFull review: " + LINK + "\n"
+                      'If a blocker is wrong, reply "approve 749".', out)
+        self.assertTrue(out.endswith('reply "approve 749".'))
 
     def test_no_posted_review_no_link_line(self):
         out = rr.chat_text(entry(), PR, good(), False)
@@ -215,8 +222,8 @@ class TestChatText(unittest.TestCase):
 
     def test_at_most_five_bullets_then_plus_k_more(self):
         out = rr.chat_text(entry(), PR, good(decisions=decs(40)), False)
-        bullets = [l for l in out.splitlines() if l.startswith("• ")]
-        self.assertEqual(bullets, ["• Decision %d" % i for i in range(1, 6)] + ["• +35 more"])
+        bullets = [l for l in out.splitlines() if l.startswith("    ")]
+        self.assertEqual(bullets, ["    %d. Decision %d" % (i, i) for i in range(1, 6)] + ["    +35 more"])
         self.assertTrue(out.endswith('Reply "approve 749".'))
 
     def test_each_line_is_short_and_one_line(self):
@@ -226,7 +233,7 @@ class TestChatText(unittest.TestCase):
         lines = out.splitlines()
         self.assertEqual(len(lines), 8)            # 2 head, blank, 2 blockers, blank, 2 tail
         self.assertTrue(all(len(l) <= 300 for l in lines))
-        self.assertTrue(lines[4].startswith("• A B x"))
+        self.assertTrue(lines[4].startswith("    1. A B x"))
         self.assertTrue(lines[4].endswith("…"))
         self.assertTrue(out.endswith('If a blocker is wrong, reply "approve 749".'))
 

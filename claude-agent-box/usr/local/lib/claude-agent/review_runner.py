@@ -48,7 +48,6 @@ INCOMPLETE_TITLE = "Review could not complete"  # the fallback blocker UNATTENDE
 MAX_ERR_BYTES = 1 << 20
 ERR_TAIL_LINES = 20
 REPORT_CACHE = os.path.join(".cache", "pr-reviews")
-MAX_CHAT_TOTAL = review_result.MAX_CHAT
 MANY_UNITS = 99  # "assume busy": returned when systemctl cannot be asked
 
 PAUSE_TEXT = {
@@ -498,15 +497,8 @@ class Runner:
         if self.state.pop("resume_notice", None):
             self.host.notify("Reviews resumed.")
             self.state.pop("last_pause_reason", None)
-        text = review_result.chat_text(entry, pr, result, self.dry_run, own=own, link=link)
-        if report_path:
-            suffix = "\nReport: ~/%s" % report_path
-            if len(text) + len(suffix) <= MAX_CHAT_TOTAL:
-                text += suffix
-            else:
-                self.host.notify(text)
-                text = suffix.lstrip()
-        self.host.notify(text)
+        self.host.notify(review_result.chat_text(entry, pr, result, self.dry_run, own=own, link=link,
+                                                 report=report_path))
         if entry.requested_by and not self._is_owner_name(entry.requested_by):
             if self.dry_run:
                 text = "(dry run) Dhrutiman's agent finished reviewing #%d; nothing was posted." % n

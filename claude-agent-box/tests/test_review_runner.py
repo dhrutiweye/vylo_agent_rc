@@ -773,22 +773,13 @@ class TestReportAccess(Base):
         self.assertEqual(self.entries()[0][2], "done")     # the review itself still went out
         self.assertNotIn("Report:", self.host.notes[-1])
 
-    def test_chat_text_carries_the_path(self):
+    def test_chat_text_carries_the_path_above_the_link(self):
         self.report = "x"
         self.go()
-        self.assertTrue(self.host.notes[-1].endswith("\nReport: ~/.cache/pr-reviews/r-1-%s/report.md" % SHA[:7]))
+        note = self.host.notes[-1]
+        self.assertIn("\n\nReport: ~/.cache/pr-reviews/r-1-%s/report.md\n\n" % SHA[:7], note)
+        self.assertEqual(len([n for n in self.host.notes if "Report:" in n]), 1)   # one message, not two
 
-    def test_path_goes_in_a_second_message_when_the_text_is_full(self):
-        self.report = "x"
-        self.result = result_for(SHA)
-        self.result["decisions"] = []
-        with mock.patch.object(rr.review_result, "chat_text", return_value="y" * 2990):
-            self.go()
-        self.assertEqual(self.host.notes[-2], "y" * 2990)
-        self.assertEqual(self.host.notes[-1], "Report: ~/.cache/pr-reviews/r-1-%s/report.md" % SHA[:7])
-
-
-class TestSessionErr(Base):
     def test_tail_is_the_last_20_lines_of_at_most_1mb(self):
         p = os.path.join(self.tmp.name, "session.err")
         with open(p, "w") as f:
