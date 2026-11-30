@@ -373,6 +373,67 @@ class TestStack(Base):
         self.make_runner(h)
 
 
+class TestKeyNeverPublished(Base):
+    KEY = "sk-fake-gateway-key-0123456789abcdef"
+
+    def setUp(self):
+        super().setUp()
+        self.key_path = os.path.join(self.tmp.name, "staging-litellm-key")
+        with open(self.key_path, "w") as f:
+            f.write(self.KEY + "\n")
+        self.cfg["REVIEW_LLM_KEY_FILE"] = self.key_path
+        self.runner = self.make_runner()
+        self.want(1)
+
+    def run_once(self):
+        self.runner.tick(); self.finish(); self.runner.tick()
+
+    def assert_held(self):
+        self.assertEqual(self.host.gh.posted, [])
+        self.assertEqual(self.entries()[0][2], "failed")
+        self.assertEqual(self.host.notes, ["Review of #1 failed: output held: it contained the model key"])
+        self.assertEqual(self.host.person_notes, [])
+        for t in self.host.notes:
+            self.assertNotIn(self.KEY, t)
+        self.assertFalse(os.path.exists(os.path.join(self.host.home, ".cache", "pr-reviews")))
+
+    def test_key_in_body_holds_the_run(self):
+        self.result = result_for(SHA)
+        self.result["review_body"] = "debug: " + self.KEY
+        self.run_once()
+        self.assert_held()
+
+    def test_key_in_a_blocker_holds_the_run(self):
+        self.result = result_for(SHA, blocked=True)
+        self.result["blockers"][0]["detail"] = "key is " + self.KEY
+        self.run_once()
+        self.assert_held()
+
+    def test_key_in_report_holds_the_run(self):
+        self.report = "# Report\n" + self.KEY
+        self.run_once()
+        self.assert_held()
+
+    def test_key_with_whitespace_inside_holds_the_run(self):
+        self.result = result_for(SHA)
+        self.result["review_body"] = self.KEY[:10] + "\n  " + self.KEY[10:]
+        self.run_once()
+        self.assert_held()
+
+    def test_clean_body_still_posts(self):
+        self.report = "# Report\nall fine"
+        self.run_once()
+        self.assertEqual(self.host.gh.posted, [(REPO, 1, SHA, "COMMENT", "looks fine")])
+        self.assertEqual(self.entries()[0][2], "done")
+
+    def test_no_key_file_means_no_check(self):
+        os.remove(self.key_path)
+        self.result = result_for(SHA)
+        self.result["review_body"] = self.KEY
+        self.run_once()
+        self.assertEqual(len(self.host.gh.posted), 1)
+
+
 class TestRuns(Base):
     def test_one_run_at_a_time(self):
         self.want(1); self.want(2)

@@ -127,6 +127,11 @@ class Proxy:
         self.budget = budget
         self._log_lock = threading.Lock()
 
+    def redact(self, data: bytes) -> bytes:
+        """The gateway could echo a key in an error: it never reaches the client."""
+        k = self.key.encode()
+        return data.replace(k, b"***") if k else data
+
     def connect(self) -> http.client.HTTPConnection:
         cls = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
         return cls(self.host, self.port, timeout=300)
@@ -212,6 +217,7 @@ def make_handler(proxy: Proxy):
                     # read it all before replying: a truncated body must become a clean 502
                     data = resp.read()
                     inp, out = usage_from_json(data)
+                    data = proxy.redact(data)
                 status = resp.status
                 self.send_response(resp.status)
                 self.send_header("content-type", ctype)
@@ -222,15 +228,21 @@ def make_handler(proxy: Proxy):
                     self._end_headers()
                     pending = b""
                     # read1 raises IncompleteRead on a truncated body (readline() hides it as EOF)
+                    # only whole lines go out, each with the key redacted (a key never spans a newline)
                     for piece in iter(lambda: resp.read1(8192), b""):
                         pending += piece
                         *lines, pending = pending.split(b"\n")
                         for line in lines:
                             i, o = usage_from_sse_line(line)
                             inp, out = max(inp, i) if i else inp, max(out, o) if o else out
-                        self._send(b"%x\r\n%s\r\n" % (len(piece), piece))
+                        if lines:
+                            piece = proxy.redact(b"\n".join(lines) + b"\n")
+                            self._send(b"%x\r\n%s\r\n" % (len(piece), piece))
                     i, o = usage_from_sse_line(pending)
                     inp, out = max(inp, i) if i else inp, max(out, o) if o else out
+                    if pending:
+                        piece = proxy.redact(pending)
+                        self._send(b"%x\r\n%s\r\n" % (len(piece), piece))
                     self._send(b"0\r\n\r\n")
                 else:
                     self.send_header("content-length", str(len(data)))

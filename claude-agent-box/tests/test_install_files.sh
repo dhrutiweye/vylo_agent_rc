@@ -22,7 +22,7 @@ for f in usr/local/lib/claude-agent/agent_sessions.py usr/local/bin/agent-max-se
          etc/systemd/system/claudeagents.slice usr/local/bin/claude-agent-monitor \
          etc/systemd/system/claude-agent-monitor.service etc/systemd/system/claude-agent-monitor.timer \
          usr/local/bin/claude-agent-cleanup etc/systemd/system/claude-agent-cleanup.service etc/systemd/system/claude-agent-cleanup.timer \
-         usr/local/bin/lock-box-rules usr/local/bin/set-litellm-key.sh usr/local/bin/agent-chat-exec usr/local/bin/ask-colleague \
+         usr/local/bin/lock-box-rules usr/local/bin/set-litellm-key.sh usr/local/bin/set-review-llm-key.sh usr/local/bin/agent-chat-exec usr/local/bin/ask-colleague \
          usr/local/lib/claude-agent/agent_secrets.py usr/local/lib/claude-agent/chat_state.py; do
   grep -q "$(basename "$f")" "$I"; ok $? "install-box.sh installs $f"
 done

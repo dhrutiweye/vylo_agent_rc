@@ -60,6 +60,20 @@ PAUSE_TEXT = {
 }
 
 
+HELD_REASON = "output held: it contained the model key"
+
+
+def _strings(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for x in v.values():
+            yield from _strings(x)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            yield from _strings(x)
+
+
 def count_review_units(text, review_user):
     """Run units in `systemctl list-units --plain --no-legend` output: claude-review-<user>.<pr>.<ts>.service, the
     shape review_session.launch_argv uses. Other claude-review-* units (the runner itself) do not count."""
@@ -410,6 +424,8 @@ class Runner:
             result = review_result.load(cur["run_dir"], self.host.uid(self.cfg["REVIEW_USER"]), entry.sha)
         except review_result.BadResult as e:
             return self._fail(entry, "bad result.json (%s)" % e)
+        if self._holds_key(cur, result):
+            return self._fail(entry, HELD_REASON, permanent=True)
         if result["verdict"] == "blocked" and result["blockers"][0]["title"] == INCOMPLETE_TITLE:
             # the session's own "I could not finish" fallback: never a review, so nothing is posted or offered
             return self._fail(entry, "review could not complete: %s" % " ".join(result["blockers"][0]["detail"].split())[:200])
@@ -417,6 +433,46 @@ class Runner:
             self._publish(entry, cur, result)
         except review_github.GitHubError:
             self._fail(entry, "GitHub error")
+
+    def _key_file(self):
+        return self.cfg.get("REVIEW_LLM_KEY_FILE") or os.path.join(self.cfg["REVIEW_STATE_DIR"],
+                                                                    self.cfg["REVIEW_OWNER"], "staging-litellm-key")
+
+    def _holds_key(self, cur, result):
+        """True when anything this run would publish (review body, every result text, report.md) contains the model
+        key. The key is read here, as root, only when its file exists; it is never logged, passed on or notified."""
+        try:
+            with open(self._key_file(), encoding="utf-8", errors="replace") as f:
+                key = f.readline().strip()
+        except OSError:
+            return False
+        if not key:
+            return False
+        texts = list(_strings(result))
+        texts.append(review_result.review_body(result))
+        report = self._read_report(cur)
+        if report is not None:
+            texts.append(report.decode("utf-8", "replace") if isinstance(report, bytes) else str(report))
+        needles = {key, "".join(key.split())}
+        for t in texts:
+            squeezed = "".join(t.split())
+            if any(n in t or n in squeezed for n in needles):
+                log.warning("review output held: it contained the model key (run %s)", os.path.basename(cur["run_dir"]))
+                return True
+        return False
+
+    def _read_report(self, cur):
+        """out/report.md as the review user's file (bytes), or None."""
+        run_dir = cur["run_dir"]
+        try:
+            uid = self.host.uid(self.cfg["REVIEW_USER"])
+            dfd = agent_outbox.open_user_dir(os.path.join(run_dir, "out"), "", uid)
+            try:
+                return agent_outbox.read_user_file(dfd, "report.md", uid, max_bytes=review_result.MAX_RESULT_BYTES)
+            finally:
+                os.close(dfd)
+        except OSError:
+            return None
 
     def _publish(self, entry, cur, result):
         repo, n, sha = entry.repo, entry.pr, entry.sha
@@ -467,17 +523,7 @@ class Runner:
         rel_dir = os.path.join(REPORT_CACHE, os.path.basename(run_dir))
         try:
             home, (uid, gid) = self.host.owner_home(), self.host.owner_ids()
-            report = None
-            try:
-                dfd = agent_outbox.open_user_dir(os.path.join(run_dir, "out"), "",
-                                                 self.host.uid(self.cfg["REVIEW_USER"]))
-                try:
-                    report = agent_outbox.read_user_file(dfd, "report.md", self.host.uid(self.cfg["REVIEW_USER"]),
-                                                         max_bytes=review_result.MAX_RESULT_BYTES)
-                finally:
-                    os.close(dfd)
-            except OSError:
-                pass
+            report = self._read_report(cur)
             agent_outbox.write_user_file(home, uid, gid, rel_dir, "review-body.md", body, raw=True)
             if report is None:
                 return None

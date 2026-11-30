@@ -50,9 +50,16 @@ decide() {  # $1 = ask|deny   $2 = reason
   exit 0
 }
 REVIEW_DENY="Review runs never post; write out/result.json"
+KEY_DENY="Review runs may not touch the model proxy container or its key"
 review_seg() {  # $1 = one command segment: in a review run (CLAUDE_AGENT_REVIEW set) refuse anything that posts or pushes
   local -a t; read -r -a t <<<"$1"
   local i=1
+  # the model proxy holds the gateway key: no reading it from the container, a mount of it, or /run/secrets at all
+  [[ $1 == *"/run/secrets"* ]] && decide deny "$KEY_DENY"
+  if [[ ${t[0]:-} == docker ]]; then
+    [[ $1 == *prreview-llm-proxy* || $1 == *staging-litellm-key* || $1 == */var/lib/claude-review* ]] && decide deny "$KEY_DENY"
+    [[ $1 =~ (-v|--volume|--mount)[[:space:]=]+(type=bind,)?(src=|source=)?(/|/var|/var/lib)(:|,|[[:space:]]|$) ]] && decide deny "$KEY_DENY"
+  fi
   case "${t[0]:-}" in
     git)
       while [ "$i" -lt "${#t[@]}" ]; do               # skip git's own options (-C dir, -c k=v, --git-dir=...)

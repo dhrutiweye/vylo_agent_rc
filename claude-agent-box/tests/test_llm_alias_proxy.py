@@ -65,6 +65,14 @@ class FakeUpstream:
                     self.close_connection = True
                     self.connection.shutdown(socket.SHUT_RDWR)
                     return
+                if outer.mode == "echo401":
+                    body = json.dumps({"error": "invalid key " + KEY + " rejected"}).encode()
+                    self.send_response(401)
+                    self.send_header("content-type", "application/json")
+                    self.send_header("content-length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if outer.mode == "sse":
                     self.send_response(200)
                     self.send_header("content-type", "text/event-stream")
@@ -215,6 +223,22 @@ class TestEndToEnd(ProxyCase):
         self.assertEqual(data, b"".join(SSE_EVENTS))
         row = self.wait_rows(1)[0]
         self.assertEqual((row["input_tokens"], row["output_tokens"]), (15, 7))
+
+    def test_key_echoed_in_a_401_body_is_redacted(self):
+        self.up.mode = "echo401"
+        r, data = self.post()
+        self.assertEqual(r.status, 401)
+        self.assertNotIn(KEY.encode(), data)
+        self.assertEqual(json.loads(data)["error"], "invalid key *** rejected")
+
+    def test_key_echoed_in_an_sse_line_is_redacted_even_when_split(self):
+        self.up.mode = "sse"
+        self.up.events = [b"data: {\"error\":\"bad " + KEY.encode()[:6], KEY.encode()[6:] + b"\"}\n\n",
+                          b"data: ok " + KEY.encode() + b"\n\n"]
+        r, data = self.post()
+        self.assertEqual(r.status, 200)
+        self.assertNotIn(KEY.encode(), data)
+        self.assertEqual(data, b'data: {"error":"bad ***"}\n\ndata: ok ***\n\n')
 
     def test_health_and_404(self):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)

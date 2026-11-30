@@ -29,7 +29,7 @@ put() {  # put <mode> <relative path in bundle>   (destination = / + relative pa
 for f in agent-start agent-run claude-agent-watch-all claude-audit.sh claude-agent-report add-colleague.sh \
          remove-colleague.sh vylo-mirror-refresh.sh vylo-mirror-sync.sh gh-token-check.sh set-gh-token.sh jira-token-check.sh set-jira-token.sh set-litellm-key.sh claude-agent-seed-template.sh \
          notify-me agent-job agent-job-exec agent-chat-exec ask-colleague claude-agent-jobs agent-max-sessions sessions-enable claude-agent-monitor claude-agent-cleanup lock-box-rules; do put 755 "usr/local/bin/$f"; done
-for f in claude-review-runner review-exec request-review add-review-user.sh set-review-token.sh; do put 755 "usr/local/bin/$f"; done   # PR review runner
+for f in claude-review-runner review-exec request-review add-review-user.sh set-review-token.sh set-review-llm-key.sh; do put 755 "usr/local/bin/$f"; done   # PR review runner
 put 644 usr/local/lib/claude-agent/chat_bridge.py
 put 644 usr/local/lib/claude-agent/agent_outbox.py
 put 644 usr/local/lib/claude-agent/agent_jobs.py
