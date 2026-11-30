@@ -54,6 +54,14 @@ class GitHubTests(unittest.TestCase):
         self.assertIn("repos/%s/pulls/779/reviews" % REPO, argv)
         self.assertEqual(seen["stdin"], secret)
 
+    def test_post_review_returns_the_posted_reviews_link(self):
+        url = "https://github.com/%s/pull/779#pullrequestreview-9" % REPO
+        gh = rg.GitHub(lambda argv, stdin=None: (0, json.dumps({"id": 9, "html_url": url})), OWNER)
+        self.assertEqual(gh.post_review(REPO, 779, "abc", "COMMENT", "b"), url)
+        for answer in ("{}", "not json", "[]", json.dumps({"html_url": "javascript:alert(1)"})):
+            gh = rg.GitHub(lambda argv, stdin=None, a=answer: (0, a), OWNER)
+            self.assertIsNone(gh.post_review(REPO, 779, "abc", "COMMENT", "b"), answer)
+
     def test_post_review_rejects_bad_event_and_error_raises(self):
         gh = rg.GitHub(lambda argv, stdin=None: (1, "boom"), OWNER)
         with self.assertRaises(ValueError):

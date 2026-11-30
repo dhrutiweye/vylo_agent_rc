@@ -54,6 +54,7 @@ put 644 usr/local/share/claude-agent/review/skill/voicelog-pr-review/SKILL.md
 put 644 usr/local/share/claude-agent/review/skill/voicelog-pr-review/references/impact-playbook.md
 put 644 usr/local/share/claude-agent/review/skill/voicelog-pr-review/references/local-stack.md
 put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/api.sh
+put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/av-affected.sh
 put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/av-chat.sh
 put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/av-test.sh
 put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/burst.sh

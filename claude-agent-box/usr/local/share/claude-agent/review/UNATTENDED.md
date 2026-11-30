@@ -188,24 +188,33 @@ did not exercise is reasoned, and you say so.
 
 This section replaces "Stack on: run the PR" for a `WeyeTech/AudioVerse` PR. It applies only when
 `echo "$PR_STACK_PROJECT"` prints `prreview` and `echo "$PR_STACK_OFF_REASON"` prints nothing; otherwise read only, as
-in "Stack off". `AV_LLM_BASE_URL` is set when a model proxy is running. Set
+in "Stack off". `AV_LLM_BASE_URL` is set when a model proxy is running. When the proxy did not start,
+`AV_LLM_OFF_REASON` is set instead: do the reading and Level 1 as usual, skip Level 2, and write
+"Level 2 not run: <that reason>" in "Not tested". That is a harness problem, never a PR finding. Set
 `S=/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts`. Do the review steps 1 to 6 first.
 
 Order: Level 1 first, to the end, with no stack running; then Level 2. Never run two `av-test.sh` at once, and never
 run Level 1 while `av-chat.sh up` is building (the box has little memory to spare).
 
-**Level 1, every AudioVerse PR.** For each changed `apps/*`, one at a time, run that app's own tests in the background
-and poll the log (a fresh dependency install takes several minutes, longer than the Bash tool's 2-minute default):
+**Level 1, every AudioVerse PR.** List the suites the PR needs:
+`$S/av-affected.sh "$REVIEW_RUN_DIR/in/src" "$REVIEW_RUN_DIR/in/pr.json"`. It prints one target per line: each changed
+app, each changed lib that has tests, and every lib and app that uses a changed lib (a PR that touches only `libs/`
+still gets its users' suites); its stderr says why each is listed. Run them in the order printed, one at a time, in
+the background, and poll the log (a fresh dependency install takes several minutes, longer than the Bash tool's
+2-minute default). `<log>` is the target with `/` turned into `-`:
 ```
-$S/av-test.sh "$REVIEW_RUN_DIR/in/src" <app> > "$PR_REVIEW_WORK/av-test-<app>.log" 2>&1 &
+$S/av-test.sh "$REVIEW_RUN_DIR/in/src" <target> > "$PR_REVIEW_WORK/av-test-<log>.log" 2>&1 &
 ```
+If time runs short, stop starting new suites (keep the last 5 minutes for the report) and name the ones not run in
+"Not tested". In a suite listed only because it uses a changed lib, a failure is a PR finding only if its traceback
+goes through code the PR changed; otherwise report it as a failure the PR did not cause, never as a finding.
 Check `tail -n 5 "$PR_REVIEW_WORK/av-test-<app>.log"` every minute or so until the process has exited (`wait`). (Or run
 it in the foreground with the Bash tool's maximum timeout, 600000 ms, only if you expect it to be quick.) It prints the
 pytest summary. Errors from tests that need Docker (testcontainers) are expected: say they were not run, never report
 them as a finding. Exit 3 means "not run: dependency install failed": say so; that is a harness problem, not a PR
 finding. Exit 2 with "another av-test container is running" or a Maven build running means wait and retry. For each
 blocker you suspect, write a small probe test (a `.py` file under `$PR_REVIEW_WORK`) and run it alone:
-`$S/av-test.sh "$REVIEW_RUN_DIR/in/src" <app> $PR_REVIEW_WORK/probe_x.py --only tests/review_probes/probe_x.py`.
+`$S/av-test.sh "$REVIEW_RUN_DIR/in/src" <target> $PR_REVIEW_WORK/probe_x.py --only tests/review_probes/probe_x.py`.
 Probes never go into the PR or the review as files; quote the result.
 
 **Level 2, when `apps/vylo_chat` changed and `AV_LLM_BASE_URL` is set.** The chat API runs against a real model
@@ -236,6 +245,8 @@ up and was never used is `false`. Choose the reason like this:
   `"tests only: no live run for <app>"`. Say in "What I ran" which suites ran and that they are measured.
 - `apps/vylo_chat` changed but Level 2 could not start (rules below): `false`, `"stack did not start: chat api: <one line>"`
   (or `"build failed: <one line>"` when the cause is in the PR's diff). Still report the Level 1 results.
+- `apps/vylo_chat` changed but `AV_LLM_OFF_REASON` is set: `false`, `"stack did not start: <that reason>"`. Still
+  report the Level 1 results.
 - Nothing ran at all: `false`, with the honest reason.
 
 **How to read the results (rules, not suggestions):**

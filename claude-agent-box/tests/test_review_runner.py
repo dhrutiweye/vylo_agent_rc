@@ -506,8 +506,26 @@ class TestRuns(Base):
         self.want(1)
         self.runner.tick(); self.finish(); self.runner.tick()
         self.assertEqual(self.host.gh.posted[0][3], "REQUEST_CHANGES")
-        self.assertIn("request changes posted", self.host.notes[-1])
+        self.assertIn("changes requested", self.host.notes[-1])
         self.assertEqual(self.runner.offers._load()["%s#1" % REPO]["blockers"], ["Race"])
+
+    def test_chat_note_links_the_posted_review(self):
+        real = self.host.gh.post_review
+        url = "https://github.com/%s/pull/1#pullrequestreview-42" % REPO
+        def post(*a):
+            real(*a)
+            return url
+        self.host.gh.post_review = post
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertIn("\nFull review: %s\n" % url, self.host.notes[-1])
+
+    def test_chat_note_links_the_pr_when_the_review_was_already_there(self):
+        self.host.gh.has_review_at = lambda *a: True
+        self.want(1)
+        self.runner.tick(); self.finish(); self.runner.tick()
+        self.assertEqual(self.host.gh.posted, [])
+        self.assertIn("\nFull review: https://github.com/%s/pull/1\n" % REPO, self.host.notes[-1])
 
     def test_review_body_is_written_by_root_outside_out(self):
         self.want(1)
@@ -739,7 +757,7 @@ class TestReportAccess(Base):
     def test_chat_text_carries_the_path(self):
         self.report = "x"
         self.go()
-        self.assertTrue(self.host.notes[-1].endswith(" Report: ~/.cache/pr-reviews/r-1-%s/report.md" % SHA[:7]))
+        self.assertTrue(self.host.notes[-1].endswith("\nReport: ~/.cache/pr-reviews/r-1-%s/report.md" % SHA[:7]))
 
     def test_path_goes_in_a_second_message_when_the_text_is_full(self):
         self.report = "x"
@@ -1227,21 +1245,28 @@ class TestLlmProxy(Base):
         self.assertEqual(self.prepare_kw[-1], {})
         self.assertFalse(getattr(self.host, "proxy_starts", []))
 
-    def test_proxy_start_failure_fails_the_run_without_launching(self):
+    def _env(self):
+        argv = self.host.launched[-1][0]
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "--setenv"]
+
+    def test_proxy_start_failure_runs_the_review_without_level_2(self):
         self.host.proxy_ok = False
         self.queue_pr(AV)
-        for _ in range(3):
-            self.t[0] += 2000
-            self.runner.tick()
-        self.assertEqual(self.host.launched, [])
+        self.runner.tick()
+        self.assertEqual(len(self.host.launched), 1)          # reading and Level 1 still run
+        env = self._env()
+        self.assertIn("AV_LLM_OFF_REASON=the model proxy did not start", env)
+        self.assertFalse([e for e in env if e.startswith(("AV_LLM_BASE_URL", "AV_LLM_USAGE_LOG", "VL_MASTER_DIR"))])
+        self.assertIn("PR_STACK_PROJECT=prreview", env)
         self.assertGreaterEqual(self.stops(), 1)
-        self.assertTrue(any("llm proxy did not start" in n for n in self.host.notes))
+        self.assertEqual([e.status for e in self.runner.queue.entries()], ["running"])
 
     def test_proxy_start_raising_is_a_failed_start_too(self):
         self.host.proxy_raises = True
         self.queue_pr(AV)
         self.runner.tick()
-        self.assertEqual(self.host.launched, [])
+        self.assertEqual(len(self.host.launched), 1)
+        self.assertIn("AV_LLM_OFF_REASON=the model proxy did not start", self._env())
         self.assertGreaterEqual(self.stops(), 1)
 
     def test_proxy_stopped_after_ok_failed_and_timeout(self):
@@ -1255,15 +1280,14 @@ class TestLlmProxy(Base):
             self.runner.tick()
             self.assertGreater(self.stops(), before, "run %d" % i)
 
-    def test_missing_key_file_fails_at_once_without_retry(self):
+    def test_missing_key_file_runs_the_review_without_level_2_and_says_why(self):
         self.host.proxy_ok = False
         self.host.llm_proxy_permanent_failure = "key file missing"
         self.queue_pr(AV)
         self.runner.tick()
-        self.assertEqual(self.host.launched, [])
+        self.assertEqual(len(self.host.launched), 1)
         self.assertEqual(len(self.host.proxy_starts), 1)
-        self.assertTrue(any("llm proxy did not start: key file missing" in n for n in self.host.notes))
-        self.assertEqual([e.status for e in self.runner.queue.entries()], ["failed"])
+        self.assertIn("AV_LLM_OFF_REASON=the model proxy did not start: key file missing", self._env())
 
     def test_launch_failure_after_proxy_start_stops_the_proxy(self):
         self.queue_pr(AV)

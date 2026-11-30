@@ -103,5 +103,10 @@ class GitHub:
     def post_review(self, repo, n, sha, event, body):
         if event not in EVENTS:
             raise ValueError("event must be one of %s" % (EVENTS,))
-        self._call(["gh", "api", "-X", "POST", "repos/%s/pulls/%d/reviews" % (repo, n),
-                    "-f", "commit_id=%s" % sha, "-f", "event=%s" % event, "-F", "body=@-"], stdin=body)
+        out = self._call(["gh", "api", "-X", "POST", "repos/%s/pulls/%d/reviews" % (repo, n),
+                          "-f", "commit_id=%s" % sha, "-f", "event=%s" % event, "-F", "body=@-"], stdin=body)
+        try:   # the posted review's own address, for the Chat message; None if GitHub's answer does not say
+            url = json.loads(out).get("html_url")
+            return url if isinstance(url, str) and url.startswith("https://github.com/") else None
+        except (ValueError, AttributeError):
+            return None

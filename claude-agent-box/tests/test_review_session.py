@@ -127,6 +127,17 @@ class TestLaunchArgv(unittest.TestCase):
         self.assertNotIn("secret-key-file", " ".join(argv))
         self.assertFalse([e for e in env if "KEY" in e.upper().split("=")[0]])
 
+    def test_llm_off_reason_replaces_the_proxy_env(self):
+        class AV:
+            repo, pr, sha = "WeyeTech/AudioVerse", 333, SHA
+        limits = dict(LIMITS, REVIEW_STACK=True, REVIEW_STACK_REPOS=["WeyeTech/voiceLog", "WeyeTech/AudioVerse"],
+                      REVIEW_LLM_REPOS=["WeyeTech/AudioVerse"])
+        argv = rs.launch_argv("/srv/runs/x-333-abcdef1", AV, limits, llm_off="the model proxy did not start")
+        env = [argv[i + 1] for i, a in enumerate(argv) if a == "--setenv"]
+        self.assertIn("PR_STACK_PROJECT=prreview", env)
+        self.assertIn("AV_LLM_OFF_REASON=the model proxy did not start", env)
+        self.assertFalse([e for e in env if e.startswith(("AV_LLM_BASE_URL", "AV_LLM_USAGE_LOG", "VL_MASTER_DIR"))])
+
     def test_stack_repo_outside_llm_repos_gets_none_of_it(self):
         limits = dict(LIMITS, REVIEW_STACK=True, REVIEW_LLM_REPOS=["WeyeTech/AudioVerse"])
         env = self._env(limits)   # voiceLog

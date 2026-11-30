@@ -122,49 +122,50 @@ def _one_line(s):
     return " ".join(str(s).split())
 
 
-def chat_text(entry, pr, result, dry_run, own=False):
-    """The Chat message for Dhrutiman. Over 3000 characters it keeps the first sentence and the reply sentence and
-    shrinks the decisions (clean) or blockers (blocked): to titles, then to as many titles as fit plus '+k more'."""
+MAX_BULLETS = 5      # the Chat message lists at most this many titles, then "+k more"
+MAX_TITLE = 100      # one bullet's characters
+MAX_HEAD = 90        # the PR title's characters in the first line
+
+
+def _cut(s, n):
+    s = _one_line(s)
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+
+def chat_text(entry, pr, result, dry_run, own=False, link=None):
+    """The Chat message for Dhrutiman: a few short lines a phone screen can take in at a glance.
+        #<n> <title> by <author> — <verdict> at <sha7> (<ran or not>)
+        Blockers: | Decisions:
+        • <title>                        (at most MAX_BULLETS, then "• +k more")
+        Full review: <link>              (the posted review; the PR itself when nothing was posted)
+        <the reply line>
+    Only titles go in it; the detail is behind the link. Always under MAX_CHAT."""
     n = entry.pr
     sha7 = entry.sha[:7]
     blocked = result["verdict"] == "blocked"
+    link = link or "https://github.com/%s/pull/%d" % (entry.repo, n)
     if blocked:
-        items = [(_one_line(b["title"]), _one_line(b["detail"])) for b in result["blockers"]]
-        tail = ' If a blocker is wrong, reply "approve %d".' % n
-        post = "REQUEST_CHANGES"
-        if own:
-            tail, post = " It is your own PR, so it went up as a comment and there is nothing to approve.", "COMMENT"
+        items, label = [b["title"] for b in result["blockers"]], "Blockers:"
+        verdict = "blockers posted as a comment" if own else "changes requested"
+        reply = ("It is your own PR, so there is nothing to approve." if own
+                 else 'If a blocker is wrong, reply "approve %d".' % n)
+        post = "COMMENT" if own else "REQUEST_CHANGES"
     else:
-        items = [(_one_line(d["title"]), _one_line(d["question"])) for d in result["decisions"]]
-        tail = ' Approving merges it. Reply "approve %d".' % n
+        items, label = [d["title"] for d in result["decisions"]], "Decisions for you:"
+        verdict = "clean"
+        reply = ("It is your own PR, so there is nothing to approve." if own
+                 else 'Approving merges it. Reply "approve %d".' % n)
         post = "COMMENT"
-        if own:
-            tail = " It is your own PR, so there is nothing to approve."
-        reason = ("run on stack" if result["ran_on_stack"]
-                  else "NOT run: %s" % _one_line(result["not_run_reason"])[:200])
-        title = _one_line(pr.get("title", ""))[:200]
-        head = "#%d %s by %s — clean at %s (%s)." % (n, title, _one_line(pr.get("author", ""))[:200], sha7, reason)
-    prefix = "[dry run] " if dry_run else ""
-    suffix = " Would post: %s." % post if dry_run else ""
-
-    def build(listing):
-        if blocked:
-            what = "blockers posted as a comment" if own else "request changes posted"
-            return "%s#%d — %s at %s: %s.%s%s" % (prefix, n, what, sha7, listing, tail, suffix)
-        mid = " Decisions: %s." % listing if listing else ""
-        return "%s%s%s%s%s" % (prefix, head, mid, tail, suffix)
-
-    def full(with_text):
-        return " ".join("%d) %s%s" % (i, t, " — " + x if with_text and x else "") for i, (t, x) in enumerate(items, 1))
-
-    for listing in (full(True), full(False)):
-        text = build(listing)
-        if len(text) <= MAX_CHAT:
-            return text
-    for shown in range(len(items) - 1, -1, -1):
-        titles = [" ".join(["%d) %s" % (i, t) for i, (t, _) in enumerate(items[:shown], 1)])] if shown else []
-        listing = " ".join(titles + ["+%d more" % (len(items) - shown)])
-        text = build(listing)
-        if len(text) <= MAX_CHAT:
-            return text
-    return text[:MAX_CHAT]
+    ran = "ran on the stack" if result["ran_on_stack"] else "not run: %s" % _cut(result["not_run_reason"], 80)
+    head = "%s#%d %s by %s — %s at %s (%s)" % ("[dry run] " if dry_run else "", n, _cut(pr.get("title", ""), MAX_HEAD),
+                                             _cut(pr.get("author", ""), 40), verdict, sha7, ran)
+    lines = [head]
+    if items:
+        lines.append(label)
+        shown = items[:MAX_BULLETS]
+        lines += ["• " + _cut(t, MAX_TITLE) for t in shown]
+        if len(items) > len(shown):
+            lines.append("• +%d more" % (len(items) - len(shown)))
+    lines.append(("Would post: %s. PR: %s" % (post, link)) if dry_run else "Full review: " + link)
+    lines.append(reply)
+    return "\n".join(lines)[:MAX_CHAT]

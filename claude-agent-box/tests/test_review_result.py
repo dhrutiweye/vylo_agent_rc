@@ -153,95 +153,85 @@ def decs(n, long=False):
     return [{"title": "Decision %d" % i, "question": ("why " * 60 if long else "why?")} for i in range(1, n + 1)]
 
 
+LINK = "https://github.com/WeyeTech/voiceLog/pull/749#pullrequestreview-1"
+
+
 class TestChatText(unittest.TestCase):
-    def test_chat_text_clean_copy_exact(self):
+    def test_clean_copy_exact(self):
         r = good(ran_on_stack=True, not_run_reason=None,
                  decisions=[{"title": "New collection", "question": "is it needed?"},
                             {"title": "Flag default", "question": "on or off?"}])
-        self.assertEqual(
-            rr.chat_text(entry(), PR, r, False),
-            '#749 Add folder rules by priyanshu — clean at a1b2c3d (run on stack). '
-            'Decisions: 1) New collection — is it needed? 2) Flag default — on or off?. '
-            'Approving merges it. Reply "approve 749".')
+        self.assertEqual(rr.chat_text(entry(), PR, r, False, link=LINK),
+                         "#749 Add folder rules by priyanshu — clean at a1b2c3d (ran on the stack)\n"
+                         "Decisions for you:\n"
+                         "• New collection\n"
+                         "• Flag default\n"
+                         "Full review: " + LINK + "\n"
+                         'Approving merges it. Reply "approve 749".')
 
-    def test_chat_text_clean_without_decisions_omits_sentence(self):
-        self.assertEqual(
-            rr.chat_text(entry(), PR, good(), False),
-            '#749 Add folder rules by priyanshu — clean at a1b2c3d (NOT run: stack not enabled yet). '
-            'Approving merges it. Reply "approve 749".')
+    def test_clean_without_decisions_has_no_list(self):
+        self.assertEqual(rr.chat_text(entry(), PR, good(), False, link=LINK),
+                         "#749 Add folder rules by priyanshu — clean at a1b2c3d (not run: stack not enabled yet)\n"
+                         "Full review: " + LINK + "\n"
+                         'Approving merges it. Reply "approve 749".')
 
-    def test_chat_text_blocked_copy_exact(self):
+    def test_blocked_copy_exact_titles_only(self):
         r = good(verdict="blocked", blockers=[{"title": "Red CI", "detail": "make verify fails"},
                                               {"title": "No ownership test", "detail": "GET /x/{id}"}])
-        self.assertEqual(
-            rr.chat_text(entry(), PR, r, False),
-            '#749 — request changes posted at a1b2c3d: 1) Red CI — make verify fails 2) No ownership test — GET /x/{id}. '
-            'If a blocker is wrong, reply "approve 749".')
+        out = rr.chat_text(entry(), PR, r, False, link=LINK)
+        self.assertEqual(out,
+                         "#749 Add folder rules by priyanshu — changes requested at a1b2c3d (not run: stack not enabled yet)\n"
+                         "Blockers:\n"
+                         "• Red CI\n"
+                         "• No ownership test\n"
+                         "Full review: " + LINK + "\n"
+                         'If a blocker is wrong, reply "approve 749".')
+        self.assertNotIn("make verify fails", out)   # the detail is behind the link
 
-    def test_chat_text_own_pr_offers_nothing_to_approve(self):
+    def test_no_link_points_at_the_pr(self):
+        self.assertIn("Full review: https://github.com/WeyeTech/voiceLog/pull/749\n",
+                      rr.chat_text(entry(), PR, good(), False))
+
+    def test_own_pr_offers_nothing_to_approve(self):
         clean = rr.chat_text(entry(), PR, good(), False, own=True)
         self.assertNotIn("approve 749", clean)
         self.assertIn("your own PR, so there is nothing to approve", clean)
         r = good(verdict="blocked", blockers=[{"title": "Race", "detail": "two writers"}])
         blocked = rr.chat_text(entry(), PR, r, False, own=True)
         self.assertNotIn("approve 749", blocked)
-        self.assertNotIn("request changes", blocked)
+        self.assertNotIn("changes requested", blocked)
         self.assertIn("blockers posted as a comment", blocked)
         self.assertIn("Would post: COMMENT", rr.chat_text(entry(), PR, r, True, own=True))
 
-    def test_newlines_are_stripped(self):
-        r = good(decisions=[{"title": "A\nB", "question": "x\r\ny\n\nz"}])
-        out = rr.chat_text(entry(), PR, r, False)
-        self.assertNotIn("\n", out)
-        self.assertIn("1) A B — x y z", out)
+    def test_at_most_five_bullets_then_plus_k_more(self):
+        out = rr.chat_text(entry(), PR, good(decisions=decs(40)), False)
+        bullets = [l for l in out.splitlines() if l.startswith("• ")]
+        self.assertEqual(bullets, ["• Decision %d" % i for i in range(1, 6)] + ["• +35 more"])
+        self.assertTrue(out.endswith('Reply "approve 749".'))
 
-    def test_chat_text_fits_3000_and_keeps_reply_line(self):
-        out = rr.chat_text(entry(), PR, good(decisions=decs(40, long=True)), False)
-        self.assertLessEqual(len(out), 3000)
-        self.assertTrue(out.startswith("#749 Add folder rules by priyanshu — clean at a1b2c3d"))
-        self.assertTrue(out.endswith('Approving merges it. Reply "approve 749".'))
-
-    def test_over_budget_cuts_to_titles_first(self):
-        out = rr.chat_text(entry(), PR, good(decisions=decs(30, long=True)), False)
-        self.assertLessEqual(len(out), 3000)
-        self.assertIn("1) Decision 1 2) Decision 2", out)
-        self.assertNotIn("why why", out)
-        self.assertNotIn("more", out)
-
-    def test_over_budget_still_adds_plus_k_more(self):
-        out = rr.chat_text(entry(), PR, good(decisions=decs(400, long=True)), False)
-        self.assertLessEqual(len(out), 3000)
-        self.assertRegex(out, r"\+\d+ more")
-        k = int(re.search(r"\+(\d+) more", out).group(1))
-        shown = len(re.findall(r"\d+\) Decision", out))
-        self.assertEqual(shown + k, 400)
-
-    def test_blocked_fits_3000(self):
-        bl = [{"title": "Blocker %d" % i, "detail": "bad " * 80} for i in range(1, 30)]
-        out = rr.chat_text(entry(), PR, good(verdict="blocked", blockers=bl), False)
-        self.assertLessEqual(len(out), 3000)
+    def test_each_line_is_short_and_one_line(self):
+        r = good(verdict="blocked", not_run_reason="r" * 5000,
+                 blockers=[{"title": "A\nB " + "x" * 500, "detail": "d"}])
+        out = rr.chat_text(entry(), {"title": "t\n" * 300, "author": "a" * 5000}, r, False)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 5)
+        self.assertTrue(all(len(l) <= 300 for l in lines))
+        self.assertTrue(lines[2].startswith("• A B x"))
+        self.assertTrue(lines[2].endswith("…"))
         self.assertTrue(out.endswith('If a blocker is wrong, reply "approve 749".'))
 
-    def test_long_reason_cannot_push_out_the_reply_sentence(self):
-        out = rr.chat_text(entry(), PR, good(not_run_reason="r" * 5000), False)
-        self.assertLessEqual(len(out), 3000)
-        self.assertTrue(out.endswith('Reply "approve 749".'))
-        out = rr.chat_text(entry(), {"title": "t", "author": "a" * 5000}, good(not_run_reason="r" * 5000), True)
-        self.assertLessEqual(len(out), 3000)
-        self.assertTrue(out.endswith(" Would post: COMMENT."))
-
     def test_dry_run_copy(self):
-        clean = rr.chat_text(entry(), PR, good(), True)
+        clean = rr.chat_text(entry(), PR, good(), True, link=LINK)
         self.assertTrue(clean.startswith("[dry run] #749 "))
-        self.assertTrue(clean.endswith(' Would post: COMMENT.'))
+        self.assertIn("\nWould post: COMMENT. PR: " + LINK + "\n", clean)
+        self.assertNotIn("Full review", clean)
         r = good(verdict="blocked", blockers=[{"title": "t", "detail": "d"}])
-        blocked = rr.chat_text(entry(), PR, r, True)
-        self.assertTrue(blocked.endswith(' Would post: REQUEST_CHANGES.'))
+        self.assertIn("Would post: REQUEST_CHANGES.", rr.chat_text(entry(), PR, r, True))
 
-    def test_dry_run_fits_3000(self):
+    def test_always_under_the_chat_limit(self):
         out = rr.chat_text(entry(), PR, good(decisions=decs(400, long=True)), True)
         self.assertLessEqual(len(out), 3000)
-        self.assertTrue(out.endswith(' Would post: COMMENT.'))
+        self.assertLessEqual(len(out.splitlines()), 10)
 
 
 class TestUnattendedDoc(unittest.TestCase):

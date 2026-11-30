@@ -30,11 +30,13 @@ def uses_llm(entry, limits):
     return bool(limits.get("REVIEW_STACK")) and entry.repo in stack_repos(limits) and entry.repo in llm_repos(limits)
 
 
-def launch_argv(run_dir, entry, limits):
+def launch_argv(run_dir, entry, limits, llm_off=None):
     """`limits` is the runner config (REVIEW_USER, REVIEW_OWNER, REVIEW_STATE_DIR, REVIEW_MEMORY_MAX, REVIEW_RUN_TIMEOUT_SECONDS, REVIEW_MAX_TURNS).
     The token is root-only at <REVIEW_STATE_DIR>/<owner>/review-token and reaches review-exec as a systemd credential
     (LoadCredential), never through the review user's home or any argv.
-    --pipe forwards the unit's stdio, so Claude's JSON reaches the runner's stdout."""
+    --pipe forwards the unit's stdio, so Claude's JSON reaches the runner's stdout.
+    llm_off: why there is no model for this run (the proxy did not start). The session then gets AV_LLM_OFF_REASON
+    instead of the proxy's address, skips Level 2 and says why in its report."""
     user = limits["REVIEW_USER"]
     home = "/home/" + user
     timeout = int(limits["REVIEW_RUN_TIMEOUT_SECONDS"])
@@ -51,7 +53,9 @@ def launch_argv(run_dir, entry, limits):
     if limits.get("REVIEW_STACK"):
         if entry.repo in stack_repos(limits):
             env += ["PR_STACK_PROJECT=prreview", "PR_REVIEW_WORK=%s/.cache/prreview" % home]
-            if entry.repo in llm_repos(limits):   # the proxy holds the key; the session only learns where it is
+            if entry.repo in llm_repos(limits) and llm_off:   # no model: Level 2 is skipped, and the report says why
+                env += ["AV_LLM_OFF_REASON=" + llm_off]
+            elif entry.repo in llm_repos(limits):   # the proxy holds the key; the session only learns where it is
                 env += ["AV_LLM_BASE_URL=http://prreview-llm-proxy:4000",
                         "AV_LLM_USAGE_LOG=%s/llm/usage.jsonl" % run_dir,
                         "VL_MASTER_DIR=%s/in/voicelog-master" % run_dir]

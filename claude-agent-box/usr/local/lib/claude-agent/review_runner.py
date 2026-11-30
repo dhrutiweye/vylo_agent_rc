@@ -484,8 +484,9 @@ class Runner:
         body = review_result.review_body(result)
         with open(os.path.join(cur["run_dir"], "review-body.md"), "w", encoding="utf-8") as f:
             f.write(body)
+        link = None
         if not self.dry_run and not self.host.gh.has_review_at(repo, n, sha):
-            self.host.gh.post_review(repo, n, sha, event, body)
+            link = self.host.gh.post_review(repo, n, sha, event, body)
         report_path = self._copy_report(cur, body)
         if not own:
             self.offers.offer(repo, n, sha, [b["title"] for b in result["blockers"]])
@@ -493,9 +494,9 @@ class Runner:
         if self.state.pop("resume_notice", None):
             self.host.notify("Reviews resumed.")
             self.state.pop("last_pause_reason", None)
-        text = review_result.chat_text(entry, pr, result, self.dry_run, own=own)
+        text = review_result.chat_text(entry, pr, result, self.dry_run, own=own, link=link)
         if report_path:
-            suffix = " Report: ~/%s" % report_path
+            suffix = "\nReport: ~/%s" % report_path
             if len(text) + len(suffix) <= MAX_CHAT_TOTAL:
                 text += suffix
             else:
@@ -592,22 +593,22 @@ class Runner:
         except Exception:  # noqa: BLE001 - never leave the entry running
             log.exception("review of #%d: internal error while preparing", entry.pr)
             return self._fail(entry, "internal error")
+        llm_off = None
         if llm:
             try:
                 started = self.host.start_llm_proxy(run_dir)
             except Exception:  # noqa: BLE001
                 log.exception("review of #%d: model proxy start raised", entry.pr)
                 started = False
-            if not started:
+            if not started:   # only Level 2 needs the model: the review still runs and its report says why
                 self._stop_proxy()
-                self._remove_inputs(run_dir)
                 why = getattr(self.host, "llm_proxy_permanent_failure", "")
-                if why:   # a missing key file does not mend itself: no retry
-                    return self._fail(entry, "llm proxy did not start: " + why, permanent=True)
-                return self._fail(entry, "llm proxy did not start")
+                llm_off = "the model proxy did not start" + (": " + why if why else "")
+                log.warning("review of #%d: %s; reviewing without Level 2", entry.pr, llm_off)
         out_path = os.path.join(run_dir, "session.json")
         try:
-            argv = review_session.launch_argv(run_dir, entry, self.cfg)
+            argv = (review_session.launch_argv(run_dir, entry, self.cfg, llm_off=llm_off) if llm_off
+                    else review_session.launch_argv(run_dir, entry, self.cfg))
             self.handle = self.host.launch(argv, out_path)
         except Exception:  # noqa: BLE001
             log.exception("review of #%d: internal error while starting", entry.pr)

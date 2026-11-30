@@ -35,7 +35,7 @@ export STUB_ENVCOPY=$T/envcopy
 
 # scripts copied beside fakes for pr-stack.sh and login.sh
 mkdir -p "$T/s" "$T/work" "$T/vlm"
-cp "$SK/av-test.sh" "$SK/av-chat.sh" "$T/s/" 2>/dev/null
+cp "$SK/av-test.sh" "$SK/av-chat.sh" "$SK/av-affected.sh" "$T/s/" 2>/dev/null
 printf '#!/bin/sh\necho "pr-stack $*" >>"$STUB_LOG"\n' >"$T/s/pr-stack.sh"
 printf '#!/bin/sh\necho "login $*" >>"$STUB_LOG"; echo tok >"$2"\n' >"$T/s/login.sh"
 chmod 755 "$T"/s/*
@@ -54,7 +54,7 @@ env_av() { env PR_STACK_PROJECT=prreview PR_REVIEW_WORK="$T/work" AV_LLM_BASE_UR
 chat() { : >"$STUB_LOG"; env_av bash "$T/s/av-chat.sh" "$@" >"$T/out.txt" 2>&1; echo $? >"$T/rc"; }
 rc() { cat "$T/rc"; }
 
-for f in av-test.sh av-chat.sh; do bash -n "$SK/$f"; ok $? "bash -n $f"; done
+for f in av-test.sh av-chat.sh av-affected.sh; do bash -n "$SK/$f"; ok $? "bash -n $f"; done
 
 echo "== av-test.sh"
 : >"$STUB_LOG"; env_av bash "$T/s/av-test.sh" "$T/src" other "$T/probe_a.py" >"$T/out.txt" 2>&1; r=$?
@@ -63,7 +63,7 @@ grep -q '^docker run .*python:3.10.12-slim' "$STUB_LOG"; ok $? "picks python:3.1
 grep -q -- '--label com.docker.compose.project=prreview' "$STUB_LOG"; ok $? "av-test container carries the prreview label"
 grep -q -- '--memory 2g --cpus 2' "$STUB_LOG"; ok $? "av-test is capped"
 grep -q -- '--name prreview-av-test-' "$STUB_LOG"; ok $? "av-test container has the prreview-av-test- name prefix"
-grep -q 'poetry==2.1.3' "$STUB_LOG" && grep -q 'poetry install -q --with dev' "$STUB_LOG" && grep -q 'pytest -q -p no:cacheprovider -o log_cli=false' "$STUB_LOG" && grep -q -- '-rfE' "$STUB_LOG"; ok $? "av-test runs the proven poetry + pytest commands"
+grep -q 'poetry==2.1.3' "$STUB_LOG" && grep -qF 'DEV="--with dev"' "$STUB_LOG" && grep -qF 'poetry install -q $DEV' "$STUB_LOG" && grep -q 'pytest -q -p no:cacheprovider -o log_cli=false' "$STUB_LOG" && grep -q -- '-rfE' "$STUB_LOG"; ok $? "av-test runs the proven poetry + pytest commands"
 grep -q 'dependency install failed' "$STUB_LOG"; ok $? "av-test names the install failure line"
 grep -q 'testcontainers' "$STUB_LOG"; ok $? "av-test notes testcontainers errors are expected"
 ! grep -q 'docker.sock' "$STUB_LOG"; ok $? "av-test mounts no docker socket"
@@ -78,6 +78,38 @@ grep -q '^docker ps .*--filter volume=prreview-m2' "$STUB_LOG"; ok $? "av-test w
 : >"$STUB_LOG"; STUB_PG_UP=1 env_av bash "$T/s/av-test.sh" "$T/src" other >"$T/o" 2>&1; [ $? = 2 ] && grep -q 'another av-test' "$T/o" && ! grep -q '^docker run' "$STUB_LOG"; ok $? "av-test refuses while another av-test container runs"
 grep -q "ps -q --filter name=^prreview-av-test-" "$STUB_LOG"; ok $? "the av-test check is by name prefix"
 bash "$T/s/av-test.sh" "$T/src/nope" other >/dev/null 2>&1; [ $? != 0 ]; ok $? "av-test refuses a missing app"
+
+echo "== av-test.sh on a lib, and Python from pyproject"
+mkdir -p "$T/src/libs/kafka_lib/tests"; printf '[project]\nrequires-python = "==3.10.12"\n' >"$T/src/libs/kafka_lib/pyproject.toml"
+: >"$STUB_LOG"; env_av bash "$T/s/av-test.sh" "$T/src" libs/kafka_lib "$T/probe_a.py" >/dev/null 2>&1; r=$?
+ok $r "av-test runs a lib target"
+grep -q '^docker run .*python:3.10.12-slim' "$STUB_LOG"; ok $? "a lib without a Dockerfile gets the Python its requires-python names"
+grep -q 'cd libs/kafka_lib' "$STUB_LOG"; ok $? "the lib's suite runs in libs/<lib>"
+grep -q 'import pytest' "$STUB_LOG" && grep -q 'pip install -q pytest' "$STUB_LOG"; ok $? "pytest is added when the target does not bring it"
+grep -q 'tool\\.poetry\\.group\\.dev' "$STUB_LOG"; ok $? "--with dev only when the dev group exists"
+mkdir -p "$T/src/apps/nodocker"; printf 'requires-python = ">=3.11,<3.13"\n' >"$T/src/apps/nodocker/pyproject.toml"
+: >"$STUB_LOG"; env_av bash "$T/s/av-test.sh" "$T/src" apps/nodocker >/dev/null 2>&1
+grep -q '^docker run .*python:3.11-slim' "$STUB_LOG"; ok $? "an app without a Dockerfile uses its requires-python lower bound; apps/<app> is accepted"
+rm "$T/src/apps/nodocker/pyproject.toml"
+for bad in libs/../x libs/a/b 'apps/x;y'; do env_av bash "$T/s/av-test.sh" "$T/src" "$bad" >/dev/null 2>&1; [ $? = 2 ]; ok $? "av-test refuses the target $bad"; done
+
+echo "== av-affected.sh"
+A=$T/aff; mkdir -p "$A/apps/chat" "$A/apps/flow" "$A/apps/sched" "$A/libs/helper" "$A/libs/models/tests" "$A/libs/hist/tests" "$A/libs/pg"
+: >"$A/libs/models/tests/test_m.py"; : >"$A/libs/hist/tests/test_h.py"
+printf 'dependencies = ["helper @ ../helper"]\n' >"$A/libs/models/pyproject.toml"
+printf 'dependencies = [\n "helper @ ../helper",\n]\n' >"$A/libs/hist/pyproject.toml"
+printf '"models @ ../../libs/models",\n# "pg @ ../../libs/pg",\n' >"$A/apps/chat/pyproject.toml"
+printf '"hist @ ../../libs/hist",\n"pg @ ../../libs/pg",\n' >"$A/apps/flow/pyproject.toml"
+printf '"x @ ../../libs/other",\n' >"$A/apps/sched/pyproject.toml"
+aff() { bash "$T/s/av-affected.sh" "$A" "$@" 2>/dev/null | tr '\n' ' '; }
+[ "$(aff libs/helper/src/a.py)" = "libs/hist libs/models chat flow " ]; ok $? "a lib with no tests: the libs and apps that use it, through other libs too"
+[ "$(aff libs/pg/a.py)" = "flow " ]; ok $? "a commented dependency does not count"
+[ "$(aff apps/sched/x.py libs/models/y.py)" = "libs/models sched chat " ]; ok $? "what the PR changed comes first, then what uses it"
+[ "$(aff README.md .github/w.yml apps/gone/x.py)" = "" ]; ok $? "no app or lib changed: nothing to run"
+printf '{"files":[{"path":"libs/pg/q.py"},{"path":"docs/a.md"}]}' >"$T/pr.json"
+[ "$(aff "$T/pr.json")" = "flow " ]; ok $? "reads the changed files from pr.json"
+bash "$T/s/av-affected.sh" "$A" libs/helper/a.py 2>&1 >/dev/null | grep -q 'libs/helper: changed, no tests'; ok $? "says why each suite is listed (stderr)"
+bash "$T/s/av-affected.sh" "$A" >/dev/null 2>&1; [ $? = 2 ]; ok $? "av-affected with no paths exits 2"
 
 echo "== av-chat.sh refusals"
 env -u PR_STACK_PROJECT AV_LLM_BASE_URL=x bash "$T/s/av-chat.sh" down >"$T/o" 2>&1; [ $? = 2 ]; ok $? "no PR_STACK_PROJECT exits 2"
@@ -163,7 +195,7 @@ grep -q 'docker rmi .*prreview-vylo-chat:t1' "$STUB_LOG"; ok $? "down removes pr
 ! grep -q 'prreview-admin\|prreview-redis\|pr-stack' "$STUB_LOG"; ok $? "down leaves the voiceLog stack alone"
 
 echo "== install and docs"
-for f in av-test.sh av-chat.sh; do grep -qxF "put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/$f" "$R/install-box.sh"; ok $? "install-box.sh installs $f"; done
+for f in av-test.sh av-chat.sh av-affected.sh; do grep -qxF "put 755 usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/$f" "$R/install-box.sh"; ok $? "install-box.sh installs $f"; done
 grep -q 'AudioVerse PRs' "$R/usr/local/share/claude-agent/review/UNATTENDED.md"; ok $? "UNATTENDED.md has the AudioVerse section"
 grep -q 'tests only: no live run for' "$R/usr/local/share/claude-agent/review/UNATTENDED.md"; ok $? "not_run_reason vocabulary extended"
 grep -q 'AudioVerse runs' "$R/usr/local/share/claude-agent/review/README.md"; ok $? "README has the AudioVerse section"
