@@ -74,6 +74,7 @@ grep -q 'tests/a.py' "$STUB_LOG" && grep -q 'tests/b.py' "$STUB_LOG"; ok $? "--o
 STUB_DOCKER_RC=5 env_av bash "$T/s/av-test.sh" "$T/src" other >/dev/null 2>&1; [ $? = 5 ]; ok $? "av-test exit code is the container's"
 : >"$STUB_LOG"; env -u PR_STACK_PROJECT bash "$T/s/av-test.sh" "$T/src" other >"$T/o" 2>&1; [ $? = 2 ] && grep -q 'PR_STACK_PROJECT' "$T/o" && ! grep -q '^docker run' "$STUB_LOG"; ok $? "av-test refuses (2) without PR_STACK_PROJECT=prreview"
 : >"$STUB_LOG"; STUB_PS_IMAGES=maven:3.9-eclipse-temurin-21 env_av bash "$T/s/av-test.sh" "$T/src" other >"$T/o" 2>&1; [ $? = 2 ] && grep -q 'Maven' "$T/o" && ! grep -q '^docker run' "$STUB_LOG"; ok $? "av-test refuses while a maven container runs"
+grep -q '^docker ps .*--filter volume=prreview-m2' "$STUB_LOG"; ok $? "av-test waits only for the review stack's own Maven build (prreview-m2), not a colleague's"
 : >"$STUB_LOG"; STUB_PG_UP=1 env_av bash "$T/s/av-test.sh" "$T/src" other >"$T/o" 2>&1; [ $? = 2 ] && grep -q 'another av-test' "$T/o" && ! grep -q '^docker run' "$STUB_LOG"; ok $? "av-test refuses while another av-test container runs"
 grep -q "ps -q --filter name=^prreview-av-test-" "$STUB_LOG"; ok $? "the av-test check is by name prefix"
 bash "$T/s/av-test.sh" "$T/src/nope" other >/dev/null 2>&1; [ $? != 0 ]; ok $? "av-test refuses a missing app"

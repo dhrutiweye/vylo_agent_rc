@@ -10,7 +10,9 @@ set -uo pipefail
 [ "${PR_STACK_PROJECT:-}" = prreview ] || { echo "av-test: needs PR_STACK_PROJECT=prreview (it must run inside the review runner's memory gate)" >&2; exit 2; }
 if [ -n "$(docker ps -q --filter 'name=^prreview-av-test-' 2>/dev/null)" ]; then
   echo "av-test: another av-test container is running; wait for it (never two at once)" >&2; exit 2; fi
-if docker ps --format '{{.Image}}' 2>/dev/null | grep -q '^maven:'; then
+# Only the review stack's own build (it mounts the prreview-m2 cache): a colleague's Maven build on this shared
+# Docker host is not ours to wait for.
+if docker ps --filter volume=prreview-m2 --format '{{.Image}}' 2>/dev/null | grep -q '^maven:'; then
   echo "av-test: a Maven build is running (memory); wait for it to finish, then retry" >&2; exit 2; fi
 SRC="$1"; APP="$2"; shift 2
 [ -d "$SRC/apps/$APP" ] || { echo "usage: av-test.sh <src-root> <app> [probe.py ...] [--only <path>...]  (no $SRC/apps/$APP)" >&2; exit 2; }

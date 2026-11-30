@@ -229,7 +229,7 @@ through the review proxy, on the voiceLog **master** stack (not the PR's voiceLo
    passes `--base-url` and `--db-url` first, then your arguments.
 3. `$S/av-chat.sh usage`, then `$S/av-chat.sh down` (and `pr-stack.sh down-all` at the end, as always).
 
-**`ran_on_stack` for AudioVerse** is `true` only if a Level 1 suite or a Level 2 request actually ran; a stack that came
+**`ran_on_stack` for AudioVerse** is `true` only if a Level 2 request actually ran; a stack that came
 up and was never used is `false`. Choose the reason like this:
 - Level 2 ran at least one `ask` or `script`: `true`, `not_run_reason: null`.
 - Only Level 1 ran, because the PR changes no `apps/vylo_chat` (an app with no live path): `false`,
