@@ -13,7 +13,7 @@ State under <REVIEW_STATE_DIR>/<owner>/: queue.json, offers.json, runner.json
 
 `host` provides: gh, jira, run(argv, stdin=None), notify(text), notify_person(name, text), read_inbox(),
 launch(argv, out_path) -> handle.poll(), running_review_units(), mem_available_gb(), disk_free_gb(),
-teardown() -> bool (the stack down; never raises), start_llm_proxy(run_dir) -> bool and stop_llm_proxy() (never raise), uid(user), owner_home(), owner_ids() -> (uid, gid), gh_ok(), jira_ok().
+teardown(deep=False) -> bool (the stack down, build cache capped; deep: the lower cap; never raises), start_llm_proxy(run_dir) -> bool and stop_llm_proxy() (never raise), uid(user), owner_home(), owner_ids() -> (uid, gid), gh_ok(), jira_ok().
 Stdlib only.
 """
 import json
@@ -364,13 +364,14 @@ class Runner:
         except Exception:  # noqa: BLE001
             log.exception("model proxy stop raised")
 
-    def _teardown(self):
-        """The stack comes down whenever a run ends, whatever the outcome. Never changes an entry's outcome."""
+    def _teardown(self, deep=False):
+        """The stack comes down whenever a run ends, whatever the outcome. Never changes an entry's outcome.
+        deep: also cap the build cache lower (the gate is waiting for disk)."""
         if not self.stack:
             return
         self._stop_proxy()
         try:
-            if not self.host.teardown():
+            if not (self.host.teardown(deep=True) if deep else self.host.teardown()):
                 log.warning("stack teardown failed")
         except Exception:  # noqa: BLE001
             log.exception("stack teardown raised")
@@ -395,13 +396,14 @@ class Runner:
 
     def _stack_ready_or_clear(self):
         """The gate; if it fails with no run and no review unit alive, a leftover stack may be what holds the memory:
-        take it down once per wait episode and read the gate again."""
+        take it down once per wait episode and read the gate again. When disk is what is short, that teardown is the
+        deep one (build cache capped lower); base images and the Maven cache are kept either way."""
         if self._stack_ready():
             return True
         if (not self._wait_torn_down and not self.state.get("current")
                 and self.host.running_review_units() == 0):
             self._wait_torn_down = True
-            self._teardown()
+            self._teardown(deep=self.host.disk_free_gb() < self.cfg["REVIEW_MIN_DISK_GB"])
             return self._stack_ready()
         return False
 

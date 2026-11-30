@@ -93,6 +93,7 @@ grep -qF "docker run --rm --cpus 2 --memory 3g -v $T/bhome/work/build-t1:/src -v
 for m in web admin heimdall; do
   grep -qE "^docker build .*--build-arg MODULE=$m .*-t prreview-voicelog-$m:t1 " "$STUB_LOG"; ok $? "image prreview-voicelog-$m:t1"
 done
+[ "$(grep -c '^docker build ' "$STUB_LOG")" = "$(grep -c '^docker build -q --label claude-review.build=1 ' "$STUB_LOG")" ]; ok $? "every image the review builds carries the claude-review.build label"
 C=$(grep '^docker compose' "$STUB_LOG"); n=$(echo "$C" | wc -l | tr -d " ")
 [ "$n" -ge 2 ]; ok $? "up-dir makes compose calls ($n)"
 [ "$(echo "$C" | grep -c -- '-p prreview ')" = "$n" ]; ok $? "every_compose_call_has_project_prreview"
@@ -155,6 +156,20 @@ grep -q 'docker image rm.*prreview-voicelog-web:t1' "$STUB_LOG" && grep -q 'dock
 rm -rf "$T/bhome/work"; : >"$STUB_IMAGES"
 boxrun down-all
 tail -1 "$T/bout.txt" | grep -qx 'rc=0'; ok $? "down-all works with nothing up"
+
+echo "== box mode: clean-up keeps what every review reuses"
+printf 'prreview-voicelog-web:t1\nprreview-vylo-chat:pr334\nmongo:7\napache/kafka:3.8.1\npostgres:16-alpine\npython:3.12-slim\nmaven:3.9-eclipse-temurin-21\nvylo-chat:dev\n' >"$STUB_IMAGES"
+boxrun down-all
+tail -1 "$T/bout.txt" | grep -qx 'rc=0'; ok $? "down-all with chat images exits 0"
+grep -qx 'docker image rm -f prreview-vylo-chat:pr334' "$STUB_LOG"; ok $? "down-all removes the review's chat images"
+! grep 'image rm' "$STUB_LOG" | grep -qE 'mongo|kafka|postgres|python|maven|vylo-chat:dev'; ok $? "down-all keeps base images and images it did not build"
+grep -qx 'docker image prune -f --filter label=claude-review.build=1' "$STUB_LOG"; ok $? "untagged images are pruned only by the review's build label"
+! grep -qE 'image prune( .*)? (-a|--all)|system prune|volume prune|builder prune( .*)? (-a|--all)' "$STUB_LOG"; ok $? "never prunes all images, the system, volumes or the whole cache"
+grep -qx 'docker builder prune -f --keep-storage 3GB' "$STUB_LOG"; ok $? "the build cache is capped at 3 GB, not cleared"
+: >"$STUB_IMAGES"; boxrun down-all --deep
+tail -1 "$T/bout.txt" | grep -qx 'rc=0' && grep -qx 'docker builder prune -f --keep-storage 1GB' "$STUB_LOG"; ok $? "down-all --deep caps the build cache at 1 GB"
+boxrun down-all --all
+tail -1 "$T/bout.txt" | grep -qx 'rc=1' && ! grep -q 'prune' "$STUB_LOG"; ok $? "down-all refuses an unknown option before removing anything"
 
 echo "== box mode: down-all sweep and check (I1), jwt files (M9), status (M3), curl -m (M4), preflight (M11)"
 cp "$T/bin/docker" "$T/bin/docker.ok"

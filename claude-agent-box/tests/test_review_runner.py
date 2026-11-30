@@ -121,8 +121,9 @@ class FakeHost:
     def stop_llm_proxy(self):
         self.proxy_stops = getattr(self, "proxy_stops", 0) + 1
 
-    def teardown(self):
+    def teardown(self, deep=False):
         self.teardowns.append(1)
+        self.teardown_deep = getattr(self, "teardown_deep", []) + [deep]
         if self.teardown_raises:
             raise OSError("docker gone")
         return self.teardown_ok
@@ -275,6 +276,28 @@ class TestStack(Base):
         self.runner.tick()
         self.assertEqual(len(self.host.teardowns), 1)
         self.assertEqual(len(self.host.launched), 1)
+
+    def test_gate_short_of_disk_asks_for_the_deep_clean(self):
+        self.host.teardown_deep = []   # the start-up teardown is not this test's
+        self.want(1)
+        self.host.disk = 4.0
+        self.runner.tick()
+        self.assertEqual(self.host.teardown_deep, [True])
+        self.assertEqual(self.host.launched, [])
+
+    def test_gate_short_of_memory_only_asks_for_the_normal_clean(self):
+        self.host.teardown_deep = []   # the start-up teardown is not this test's
+        self.want(1)
+        self.host.mem = 3.0
+        self.runner.tick()
+        self.assertEqual(self.host.teardown_deep, [False])
+
+    def test_teardown_after_a_run_is_the_normal_clean(self):
+        self.host.teardown_deep = []   # the start-up teardown is not this test's
+        self.want(1)
+        self.runner.tick()
+        self.finish(); self.runner.tick()
+        self.assertEqual(self.host.teardown_deep, [False])
 
     def test_gate_keeps_failing_tears_down_only_once_per_wait(self):
         self.want(1)

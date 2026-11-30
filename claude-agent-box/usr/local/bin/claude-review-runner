@@ -120,14 +120,17 @@ class SystemHost:
         except OSError:
             return 0.0
 
-    def teardown(self):
-        """The review stack down (containers, volumes, images, build copies), as the review user. No secret is passed."""
+    def teardown(self, deep=False):
+        """The review stack down (containers, volumes, images, build copies) and the build cache capped, as the review
+        user. deep: the lower cache cap, for when disk is short. No secret is passed."""
         u = self.cfg["REVIEW_USER"]
         home = "/home/" + u
         argv = ["runuser", "-u", u, "--", "env", "-i", "HOME=" + home, "USER=" + u,
                 "PATH=/usr/local/bin:/usr/bin:/bin", "PR_STACK_PROJECT=prreview",
                 "PR_REVIEW_WORK=" + home + "/.cache/prreview",
                 "/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/pr-stack.sh", "down-all"]
+        if deep:
+            argv.append("--deep")
         try:
             r = subprocess.run(argv, capture_output=True, text=True, timeout=300, cwd="/")
         except (OSError, subprocess.SubprocessError) as e:

@@ -52,7 +52,7 @@ cmd_up() {
     wait_for 30 docker exec "$PG" pg_isready -U vylo -d vylo_chat || die "chat postgres did not become ready"
   fi
   local img="prreview-vylo-chat:$tag" blog="$WORK/av-chat-build.log"
-  docker build -q -f "$src/apps/vylo_chat/Dockerfile" -t "$img" "$src" >"$blog" 2>&1 || { tail -n 20 "$blog" >&2; die "image build failed"; }
+  docker build -q --label claude-review.build=1 -f "$src/apps/vylo_chat/Dockerfile" -t "$img" "$src" >"$blog" 2>&1 || { tail -n 20 "$blog" >&2; die "image build failed"; }
   local envs=(-e "DATABASE_URL=$DBURL" -e REDIS_URL=redis://prreview-redis-1:6379/5 -e VYLO_ADMIN=http://prreview-admin-1:8080/admin
     -e VYLO_AUTH_MODE=introspect -e VYLO_CHAT_RESPONDER=agent -e WORKER_IN_PROCESS=true -e ASK_TENANTS= -e ASK_TESTING_CHIPS=true
     -e ASK_QUESTIONS_PER_HOUR=200 -e DAILY_COST_CAP_USD=5 -e RUN_MAX_COST_USD=0.75

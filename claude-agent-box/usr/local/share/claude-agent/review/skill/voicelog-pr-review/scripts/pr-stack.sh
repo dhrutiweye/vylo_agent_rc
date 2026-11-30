@@ -19,7 +19,7 @@
 # prepared source tree. No git, no host Java, no credentials; Maven runs in a container.
 #   pr-stack.sh up-dir <dir> <tag>        copy <dir>, build web/admin/heimdall, start the stack
 #   pr-stack.sh baseline-dir <dir> <tag>  build web from <dir>, run it on 127.0.0.1:28090
-#   pr-stack.sh down-all                  remove the stack, its volumes, images and build copies
+#   pr-stack.sh down-all [--deep]         remove the stack, its volumes, images, build copies; cap the build cache
 #   pr-stack.sh status | drafts
 # Ports: web 28080/web, admin 28081/admin, heimdall 28082/ums, baseline 28090/web (127.0.0.1 only).
 set -euo pipefail
@@ -183,6 +183,9 @@ cmd_drafts() {
 # Box mode
 # ---------------------------------------------------------------------------------------------
 MAVEN_IMAGE=maven:3.9-eclipse-temurin-21
+BUILD_LABEL=claude-review.build=1   # on every image the review builds, so clean-up never touches anyone else's
+CACHE_KEEP_GB="${PR_STACK_CACHE_KEEP_GB:-3}"          # build cache kept after each review, least recently used goes first
+CACHE_KEEP_DEEP_GB="${PR_STACK_CACHE_KEEP_DEEP_GB:-1}" # down-all --deep: the runner asks for it when disk is low
 box_dc() { docker compose -p prreview --env-file "$WORK/stack.env" "$@" </dev/null; }
 box_infra()    { echo "$DEV_ENV/docker-compose.infra.yml"; }
 box_voicelog() { echo "$DEV_ENV/compose/voicelog.dev.yml"; }
@@ -217,7 +220,7 @@ box_build() {  # <dir> <tag> <module...>: copy the tree, build in a container, b
   docker run --rm --cpus 2 --memory 3g -v "$dir:/src" -v prreview-m2:/root/.m2 -w /src "$MAVEN_IMAGE" \
     mvn -q -B -pl "$list" -am -DskipTests package </dev/null || die "maven build failed"
   local m; for m in "$@"; do
-    docker build -q --build-arg MODULE="$m" -t "prreview-voicelog-$m:$tag" "$dir" >/dev/null 2>"$WORK/docker-build.log" \
+    docker build -q --label "$BUILD_LABEL" --build-arg MODULE="$m" -t "prreview-voicelog-$m:$tag" "$dir" >/dev/null 2>"$WORK/docker-build.log" \
       || { cat "$WORK/docker-build.log" >&2; die "docker build failed for $m"; }
     say "image prreview-voicelog-$m:$tag"
   done
@@ -272,14 +275,26 @@ cmd_baseline_dir() {
   say "baseline web ready on http://127.0.0.1:28090/web (same databases as the PR build)"
 }
 
+box_prune() {  # <keep GB>: what one review built, then the build cache down to <keep GB>. Never fails down-all.
+  # Base images (mongo, kafka, postgres, redis, maven, python) and the prreview-m2 Maven cache are never touched:
+  # every review reuses them. Untagged images are removed only if they carry our build label. The build cache is
+  # capped, not cleared: Docker drops the least recently used layers first, so the dependency layers every build
+  # reuses stay and one PR's own layers go.
+  docker image prune -f --filter "label=$BUILD_LABEL" >/dev/null 2>&1 || true
+  docker builder prune -f --keep-storage "${1}GB" >/dev/null 2>&1 || true
+}
+
 cmd_down_all() {
+  local keep="$CACHE_KEEP_GB"
+  case "${1:-}" in "") ;; --deep) keep="$CACHE_KEEP_DEEP_GB";; *) die "usage: pr-stack.sh down-all [--deep]";; esac
+  case "$keep" in ''|*[!0-9]*) die "the build cache size must be whole GB, got '$keep'";; esac
   mkdir -p "$WORK"; box_env none
   docker rm -f prreview-baseline-web >/dev/null 2>&1 || true
   box_dc -f "$(box_voicelog)" down -v >/dev/null 2>&1 || true
   box_dc -f "$(box_infra)" down -v >/dev/null 2>&1 || true   # -v: the seeded databases do not outlive a review
   local img; while read -r img; do
     [ -n "$img" ] && docker image rm -f "$img" >/dev/null 2>&1 || true
-  done < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep '^prreview-voicelog-' || true)
+  done < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E '^prreview-(voicelog-|vylo-chat:)' || true)
   local b; for b in "$WORK"/build-*; do [ -e "$b" ] && box_rm_builds "$b"; done
   rm -rf "$WORK/stack.env" "$WORK/fakeaws"; rm -f "$WORK"/jwt-*
   # Fallback and check: whatever compose did not remove, found by the project label only (never a broader pattern).
@@ -292,14 +307,15 @@ cmd_down_all() {
   left=$(docker ps -aq --filter "$lab" 2>"$err") || die "down-all could not check the stack: Docker is unreachable ($(head -c 300 "$err" 2>/dev/null))"
   rm -f "$err"
   [ -z "$left" ] || die "down-all: containers of the prreview project are still there after removal: $(echo "$left" | tr '\n' ' ')"
-  say "stack down, volumes and images removed (the prreview-m2 Maven cache is kept)"
+  box_prune "$keep"
+  say "stack down, volumes and images removed, build cache capped at ${keep} GB (base images and the prreview-m2 Maven cache are kept)"
 }
 
 box_refuse() { die "box mode has no '$1': use up-dir, baseline-dir and down-all"; }
 
 if [ "$BOX" = 1 ]; then
   case "${1:-}" in
-    up-dir) shift; cmd_up_dir "$@";; baseline-dir) shift; cmd_baseline_dir "$@";; down-all) cmd_down_all;;
+    up-dir) shift; cmd_up_dir "$@";; baseline-dir) shift; cmd_baseline_dir "$@";; down-all) shift; cmd_down_all "$@";;
     status) cmd_status;; drafts) cmd_drafts;;
     up|baseline|down) box_refuse "$1";;
     *) sed -n '18,24p' "$0"; exit 2;;

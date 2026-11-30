@@ -18,6 +18,12 @@ Reviews run without the stack until you switch it on. Steps:
 
 The runner takes the stack down (`pr-stack.sh down-all`) after every run and when it starts, if no review is running. It also takes a leftover stack down once when a run is held back by the memory or disk gate and nothing is running. `down-all` sweeps by the `prreview` compose label and fails (non-zero, logged) if any `prreview` container is still there.
 
+Disk clean-up rides on `down-all`. It keeps what every review reuses and removes what one review built:
+
+- **Kept:** base images (Mongo, Kafka, Postgres, Redis, Maven, Python) and the `prreview-m2` Maven cache. Nothing automatic removes them.
+- **Removed:** the review's `prreview-voicelog-*` and `prreview-vylo-chat:*` images, and untagged images that carry the `claude-review.build=1` label (every image the review builds has it). Images without the label are never touched.
+- **Capped, not cleared:** the Docker build cache is cut back to 3 GB (`PR_STACK_CACHE_KEEP_GB`), least recently used first, so the dependency layers every build reuses stay and one PR's own layers go. When a run is held back by the **disk** gate, the runner's one teardown is `down-all --deep`, which caps it at 1 GB (`PR_STACK_CACHE_KEEP_DEEP_GB`). The build cache is the Docker daemon's, so the cap also applies to anyone else building on the box.
+
 To turn the stack off again: set `REVIEW_STACK=0` in `/etc/claude-code/review-runner.env`, run `sudo add-review-user.sh dhrutiman` again (it now removes `dhrutiman-review` from the `docker` group) and restart `claude-review-runner`.
 
 Teardown covers only the `prreview` compose project and the named `prreview` objects (network, baseline container, `prreview-voicelog-*` images). A container a session starts some other way (a plain `docker run -d`, another compose project) survives it; that is inherent to R1b.
