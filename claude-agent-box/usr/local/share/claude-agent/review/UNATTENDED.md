@@ -200,14 +200,19 @@ Probes never go into the PR or the review as files; quote the result.
 through the review proxy, on the voiceLog master stack.
 1. `$S/av-chat.sh up "$REVIEW_RUN_DIR/in/src" pr<N> [KEY=VAL ...] > "$PR_REVIEW_WORK/av-up.log" 2>&1 &`, then poll
    the log for `ready` (it builds an image and can take several minutes). Pass the PR's own new flags as `KEY=VAL`, in
-   the states its rollout plan names (flag off, then on). Run `up` again with the other state to switch; it replaces
+   the states its rollout plan names. Only `ASK_*` flags can be set (not `ASK_QUESTIONS_PER_HOUR`); anything else is
+   refused (flag off, then on). Run `up` again with the other state to switch; it replaces
    the API and keeps the stack.
 2. If the PR ships an eval script, run it: `$S/av-chat.sh script scripts/<name>.py [args]` (path inside
    `apps/vylo_chat`). Otherwise ask your own questions about the change: `$S/av-chat.sh ask "<question>" [capability]`.
+   `up` takes several minutes, and `ask` (up to 4 minutes) and `script` (a PR eval) can also run past the Bash
+   tool's 2-minute default. Run each with the maximum timeout (600000 ms) or in the background writing to a log in
+   `$PR_REVIEW_WORK`, and poll the log; never run them in the foreground at the default timeout. `script` always
+   passes `--base-url` and `--db-url` first, then your arguments.
 3. `$S/av-chat.sh usage`, then `$S/av-chat.sh down` (and `pr-stack.sh down-all` at the end, as always).
 
 The report's Impact names **every stand-in model** `usage` lists and says the numbers (accuracy, latency, cost) are
-**not prod's**. It gives the run's cost and call count from `usage`. A number measured on a stand-in is measured, but
+**not prod's**. It gives the call count and the estimated cost `usage` prints, and says the cost is an estimate (a small rate table; "no rate" for other models). A number measured on a stand-in is measured, but
 only for that stand-in.
 
 `apps/ai_work_flow`, `scheduler` and `eval_harness` get Level 1 only; say "not run live: needs S3 and LangSmith".

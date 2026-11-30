@@ -17,7 +17,6 @@ WORK="${PR_REVIEW_WORK:?PR_REVIEW_WORK}"; mkdir -p "$WORK"
 STATE="$WORK/av-chat.state"; LABEL="com.docker.compose.project=prreview"
 API=prreview-vylo-chat-api; PG=prreview-vylo-chat-postgres; BASE=http://127.0.0.1:28058
 DBURL=postgresql://vylo:vylo@vylo-chat-postgres:5432/vylo_chat
-RESERVED=" DATABASE_URL REDIS_URL VYLO_ADMIN VYLO_AUTH_MODE ANTHROPIC_API_KEY ANTHROPIC_BASE_URL LITELLM_API_KEY LITELLM_BASE_URL "
 
 state() { sed -n "s/^$1=//p" "$STATE" 2>/dev/null | head -1; }
 need_state() { [ -f "$STATE" ] || die "no state: run 'av-chat.sh up' first"; TAG=$(state tag); SRC=$(state src); }
@@ -27,13 +26,14 @@ wait_for() {  # <tries> <cmd...>
 
 cmd_up() {
   local src="${1:-}" tag="${2:-}"; [ -d "$src/apps/vylo_chat" ] && [ -n "$tag" ] || die "usage: up <src-root> <tag> [KEY=VAL ...]" 2
+  src=$(cd "$src" && pwd)   # absolute: nothing below depends on the cwd
   shift 2
   case "$tag" in *[!A-Za-z0-9_.-]*) die "tag must be letters, digits, . _ -" 2;; esac
   local extra=() kv k
   for kv in "$@"; do
     k=${kv%%=*}
-    [[ "$kv" == *=* && "$k" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "bad setting '$k': use KEY=VAL with KEY in capitals" 2
-    case "$RESERVED" in *" $k "*) die "$k is fixed by the harness and cannot be set" 2;; esac
+    [[ "$kv" == *=* && "$k" =~ ^ASK_[A-Z0-9_]+$ ]] || die "setting '$k' refused: only ASK_* flags can be set (KEY=VAL)" 2
+    [ "$k" != ASK_QUESTIONS_PER_HOUR ] || die "ASK_QUESTIONS_PER_HOUR is fixed by the harness and cannot be set" 2
     extra+=(-e "$kv")
   done
   if ! curl -sf --max-time 5 http://127.0.0.1:28081/admin/actuator/health >/dev/null 2>&1; then
@@ -42,22 +42,22 @@ cmd_up() {
   fi
   if [ -z "$(docker ps -q --filter "name=^$PG\$" 2>/dev/null)" ]; then
     docker rm -f "$PG" >/dev/null 2>&1
-    docker run -d --name "$PG" --label "$LABEL" --network prreview-net --network-alias vylo-chat-postgres --memory 512m \
+    docker run -d --name "$PG" --label "$LABEL" --network prreview-net --network-alias vylo-chat-postgres --memory 512m --pids-limit 512 \
       -e POSTGRES_USER=vylo -e POSTGRES_PASSWORD=vylo -e POSTGRES_DB=vylo_chat postgres:16-alpine >/dev/null || die "chat postgres did not start"
     wait_for 30 docker exec "$PG" pg_isready -U vylo -d vylo_chat || die "chat postgres did not become ready"
   fi
   local img="prreview-vylo-chat:$tag" blog="$WORK/av-chat-build.log"
-  docker build -q -f apps/vylo_chat/Dockerfile -t "$img" "$src" >"$blog" 2>&1 || { tail -n 20 "$blog" >&2; die "image build failed"; }
+  docker build -q -f "$src/apps/vylo_chat/Dockerfile" -t "$img" "$src" >"$blog" 2>&1 || { tail -n 20 "$blog" >&2; die "image build failed"; }
   local envs=(-e "DATABASE_URL=$DBURL" -e REDIS_URL=redis://prreview-redis-1:6379/5 -e VYLO_ADMIN=http://prreview-admin-1:8080/admin
     -e VYLO_AUTH_MODE=introspect -e VYLO_CHAT_RESPONDER=agent -e WORKER_IN_PROCESS=true -e ASK_TENANTS= -e ASK_TESTING_CHIPS=true
     -e ASK_QUESTIONS_PER_HOUR=200 -e DAILY_COST_CAP_USD=5 -e RUN_MAX_COST_USD=0.75
     -e ANTHROPIC_API_KEY=via-review-proxy -e "ANTHROPIC_BASE_URL=$AV_LLM_BASE_URL"
     -e "LITELLM_BASE_URL=$AV_LLM_BASE_URL" -e LITELLM_API_KEY=via-review-proxy
     -e VYLO_CHAT_DEFAULT_MODEL=sonnet -e LANGSMITH_TRACING=false)
-  docker run --rm --label "$LABEL" --network prreview-net --memory 512m -e "DATABASE_URL=$DBURL" -e MIGRATE_RUN_ALEMBIC=true \
+  docker run --rm --label "$LABEL" --network prreview-net --memory 512m --pids-limit 512 -e "DATABASE_URL=$DBURL" -e MIGRATE_RUN_ALEMBIC=true \
     "$img" python -m vylo_chat.store.migrate >"$WORK/av-chat-migrate.log" 2>&1 || { tail -n 20 "$WORK/av-chat-migrate.log" >&2; die "migrate failed"; }
   docker rm -f "$API" >/dev/null 2>&1
-  docker run -d --name "$API" --label "$LABEL" --network prreview-net --memory 1g -p 127.0.0.1:28058:8080 \
+  docker run -d --name "$API" --label "$LABEL" --network prreview-net --memory 1g --pids-limit 512 -p 127.0.0.1:28058:8080 \
     "${envs[@]}" "${extra[@]+"${extra[@]}"}" "$img" >/dev/null || die "api did not start"
   printf 'tag=%s\nsrc=%s\n' "$tag" "$src" >"$STATE"
   wait_for 45 curl -sf --max-time 5 "$BASE/api/v1/health" || { docker logs --tail 30 "$API" >&2; die "chat api did not become healthy"; }
@@ -108,10 +108,11 @@ cmd_script() {
   shift; need_state
   [ -s "$WORK/chat-jwt" ] || die "no login: run 'av-chat.sh up' first"
   local ef; ef=$(mktemp "$WORK/av-env.XXXXXX"); chmod 600 "$ef"
+  trap 'rm -f "$ef"' EXIT INT TERM HUP
   printf 'VYLO_EVAL_TOKEN=%s\nDATABASE_URL=%s\n' "$(tr -d '\r\n' <"$WORK/chat-jwt")" "$DBURL" >"$ef"
-  local qargs=""; for a in "$@"; do qargs="$qargs $(printf '%q' "$a")"; done
-  docker run --rm --label "$LABEL" --network "container:$API" --env-file "$ef" -v "$SRC/apps/vylo_chat:/eval:ro" -w /eval \
-    "prreview-vylo-chat:$TAG" sh -c 'python -c "import yaml" 2>/dev/null || pip install -q pyyaml >/dev/null 2>&1; python '"$(printf '%q' "$path")"' --base-url http://localhost:8080 --db-url '"$DBURL$qargs"
+  docker run --rm --label "$LABEL" --pids-limit 512 --network "container:$API" --env-file "$ef" -v "$SRC/apps/vylo_chat:/eval:ro" -w /eval \
+    "prreview-vylo-chat:$TAG" sh -c 'python -c "import yaml" 2>/dev/null || pip install -q pyyaml >/dev/null 2>&1; exec python "$@"' _ \
+    "$path" --base-url http://localhost:8080 --db-url "$DBURL" "$@"
   local rc=$?; rm -f "$ef"; return $rc
 }
 
@@ -119,6 +120,10 @@ cmd_usage() {
   [ -s "${AV_LLM_USAGE_LOG:-}" ] || { echo "av-chat: no model calls logged yet"; return 0; }
   python3 - "$AV_LLM_USAGE_LOG" <<'PY'
 import json, sys, collections
+# USD per million tokens (input, output). An estimate: the staging gateway bills what it bills.
+RATES = {"bedrock-global-anthropic-claude-sonnet-4-6": (3, 15), "claude-sonnet-4-6": (3, 15),
+         "claude-sonnet-5": (3, 15), "bedrock-global-anthropic-claude-sonnet-5": (3, 15),
+         "bedrock-global-anthropic-claude-haiku-4-5": (1, 5), "claude-haiku-4-5": (1, 5)}
 g = collections.defaultdict(lambda: [0, 0, 0, 0, False])
 for line in open(sys.argv[1]):
     try: r = json.loads(line)
@@ -126,14 +131,22 @@ for line in open(sys.argv[1]):
     k = (r.get("requested") or "?", r.get("upstream") or "-")
     v = g[k]; v[0] += 1; v[1] += int(r.get("input_tokens") or 0); v[2] += int(r.get("output_tokens") or 0)
     v[3] += int(r.get("ms") or 0); v[4] = v[4] or bool(r.get("substituted"))
-print("requested -> upstream | calls | input tok | output tok | avg ms | stand-in")
+print("requested -> upstream | calls | input tok | output tok | avg ms | stand-in | est. cost (estimate)")
+total = 0.0; unknown = False
 for (a, b), v in sorted(g.items()):
-    print("%s -> %s | %d | %d | %d | %d | %s" % (a, b, v[0], v[1], v[2], v[3] // max(v[0], 1), "STAND-IN, not prod's model" if v[4] else "same model"))
+    rate = RATES.get(b) or RATES.get(a)
+    if rate:
+        c = (v[1] * rate[0] + v[2] * rate[1]) / 1e6; total += c; cs = "$%.4f" % c
+    else:
+        unknown = True; cs = "no rate"
+    print("%s -> %s | %d | %d | %d | %d | %s | %s" % (a, b, v[0], v[1], v[2], v[3] // max(v[0], 1),
+          "STAND-IN, not prod's model" if v[4] else "same model", cs))
+print("estimated total: $%.4f%s (estimate from a small rate table)" % (total, " plus models with no rate" if unknown else ""))
 PY
 }
 
 cmd_down() {
-  docker rm -f "$API" "$PG" >/dev/null 2>&1
+  docker rm -fv "$API" "$PG" >/dev/null 2>&1
   local imgs; imgs=$(docker images --format '{{.Repository}}:{{.Tag}}' --filter 'reference=prreview-vylo-chat' 2>/dev/null | grep '^prreview-vylo-chat:' || true)
   # shellcheck disable=SC2086
   [ -z "$imgs" ] || docker rmi $imgs >/dev/null 2>&1

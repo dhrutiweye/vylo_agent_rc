@@ -75,17 +75,19 @@ echo "== av-chat.sh refusals"
 env -u PR_STACK_PROJECT AV_LLM_BASE_URL=x bash "$T/s/av-chat.sh" down >"$T/o" 2>&1; [ $? = 2 ]; ok $? "no PR_STACK_PROJECT exits 2"
 env PR_STACK_PROJECT=prreview PR_REVIEW_WORK="$T/work" bash "$T/s/av-chat.sh" down >"$T/o" 2>&1; [ $? = 2 ]; ok $? "missing AV_LLM_BASE_URL exits 2"
 grep -q 'AV_LLM_BASE_URL' "$T/o"; ok $? "the refusal says why"
-for k in ANTHROPIC_API_KEY LITELLM_BASE_URL DATABASE_URL; do
+for k in ANTHROPIC_API_KEY LITELLM_BASE_URL DATABASE_URL RUN_MAX_COST_USD OPENAI_BASE_URL HTTPS_PROXY ASK_QUESTIONS_PER_HOUR; do
   chat up "$T/src" t1 "$k=evil"; [ "$(rc)" != 0 ] && ! grep -q 'docker' "$STUB_LOG"; ok $? "up refuses $k=... and starts nothing"
 done
 chat up "$T/src" t1 "bad-key=1"; [ "$(rc)" != 0 ]; ok $? "up refuses a malformed key"
 
 echo "== av-chat.sh up"
-STUB_CURL_FAIL=admin chat up "$T/src" t1 ASK_QUESTIONS_PER_HOUR=7 RUN_MAX_COST_USD=0.1
+STUB_CURL_FAIL=admin chat up "$T/src" t1 ASK_TESTING_CHIPS=false ASK_FOO_BAR=1
 ok "$(rc)" "up exits 0 on the stubs"
 grep -q "pr-stack up-dir $T/vlm master" "$STUB_LOG"; ok $? "master stack not healthy: up-dir from VL_MASTER_DIR"
 grep -q 'login pr' "$STUB_LOG" && grep -q "$T/work/chat-jwt" "$STUB_LOG"; ok $? "login to \$PR_REVIEW_WORK/chat-jwt"
-grep -q '^docker build -q -f apps/vylo_chat/Dockerfile -t prreview-vylo-chat:t1 ' "$STUB_LOG"; ok $? "builds prreview-vylo-chat:<tag> from the dockerfile"
+grep -q "^docker build -q -f $T/src/apps/vylo_chat/Dockerfile -t prreview-vylo-chat:t1 $T/src\$" "$STUB_LOG"; ok $? "builds with an absolute -f and context"
+mkdir -p "$T/elsewhere"; ( cd "$T/elsewhere" && : >"$STUB_LOG"; env_av bash "$T/s/av-chat.sh" up ../src t3 >/dev/null 2>&1 ); grep -q "^docker build -q -f $T/src/apps/vylo_chat/Dockerfile .* $T/src\$" "$STUB_LOG"; ok $? "a relative src from another cwd still builds with absolute paths"
+STUB_CURL_FAIL=admin chat up "$T/src" t1 ASK_TESTING_CHIPS=false ASK_FOO_BAR=1
 grep -q 'postgres:16-alpine' "$STUB_LOG" && grep -q 'network-alias vylo-chat-postgres' "$STUB_LOG" && grep -q 'prreview-vylo-chat-postgres' "$STUB_LOG"; ok $? "chat postgres started with its alias"
 grep -q 'MIGRATE_RUN_ALEMBIC=true .*python -m vylo_chat.store.migrate' "$STUB_LOG"; ok $? "migrate runs once"
 A=$(grep '^docker run -d .*prreview-vylo-chat-api' "$STUB_LOG")
@@ -93,7 +95,7 @@ echo "$A" | grep -q -- '-p 127.0.0.1:28058:8080' && echo "$A" | grep -q -- '--me
 for e in 'DATABASE_URL=postgresql://vylo:vylo@vylo-chat-postgres:5432/vylo_chat' 'REDIS_URL=redis://prreview-redis-1:6379/5' 'VYLO_ADMIN=http://prreview-admin-1:8080/admin' 'VYLO_AUTH_MODE=introspect' 'VYLO_CHAT_RESPONDER=agent' 'WORKER_IN_PROCESS=true' 'ASK_TENANTS=' 'ASK_TESTING_CHIPS=true' 'ASK_QUESTIONS_PER_HOUR=200' 'DAILY_COST_CAP_USD=5' 'RUN_MAX_COST_USD=0.75' 'ANTHROPIC_API_KEY=via-review-proxy' 'ANTHROPIC_BASE_URL=http://prreview-llm-proxy:4000' 'LITELLM_BASE_URL=http://prreview-llm-proxy:4000' 'LITELLM_API_KEY=via-review-proxy' 'VYLO_CHAT_DEFAULT_MODEL=sonnet' 'LANGSMITH_TRACING=false'; do
   echo "$A" | grep -qF -- "-e $e"; ok $? "api env $e"
 done
-echo "$A" | grep -qF -- '-e ASK_QUESTIONS_PER_HOUR=7' && echo "$A" | grep -qF -- '-e RUN_MAX_COST_USD=0.1'; ok $? "KEY=VAL arguments are passed after the defaults"
+echo "$A" | grep -qF -- '-e ASK_TESTING_CHIPS=false' && echo "$A" | grep -qF -- '-e ASK_FOO_BAR=1'; ok $? "KEY=VAL arguments are passed after the defaults"
 echo "$A" | grep -q -- '--network prreview-net'; ok $? "api on prreview-net"
 ! grep -q 'docker.sock' "$STUB_LOG"; ok $? "no docker socket anywhere"
 bad=$(grep '^docker run' "$STUB_LOG" | grep -vc -- '--label com.docker.compose.project=prreview'); [ "$bad" = 0 ]; ok $? "every docker run carries the prreview label"
@@ -118,12 +120,19 @@ echo "$S1" | grep -q -- 'scripts/eval.py --base-url http://localhost:8080 --db-u
 grep -q '^VYLO_EVAL_TOKEN=' "$STUB_ENVCOPY" && grep -q '^DATABASE_URL=postgresql://vylo:vylo@vylo-chat-postgres:5432/vylo_chat' "$STUB_ENVCOPY"; ok $? "env-file holds token and DATABASE_URL"
 grep -q -- '^-rw-------' "$STUB_ENVCOPY.mode"; ok $? "env-file is mode 600"
 f=$(echo "$S1" | sed -E 's/.*--env-file ([^ ]+).*/\1/'); [ ! -e "$f" ]; ok $? "env-file deleted afterwards"
+echo "$S1" | grep -q -- '--pids-limit 512'; ok $? "script container has a pids limit"
+! echo "$S1" | grep -q 'sh -c .*\$'"'"'' ; ok $? "no quoting tricks"
+STUB_DOCKER_RC=7 env_av bash "$T/s/av-chat.sh" script scripts/eval.py >/dev/null 2>&1; [ -z "$(ls "$T/work"/av-env.* 2>/dev/null)" ]; ok $? "env-file removed when the run fails"
+grep -q 'trap .*rm -f .*EXIT.*INT.*TERM' "$SK/av-chat.sh"; ok $? "env-file removal is trapped (EXIT INT TERM)"
+bash "$T/s/av-test.sh" onlyone >/dev/null 2>&1; [ $? = 2 ]; ok $? "av-test with one argument exits 2"
+printf '{"requested":"claude-sonnet-4-6","upstream":"bedrock-global-anthropic-claude-sonnet-4-6","input_tokens":1000000,"output_tokens":1000000,"ms":10}\n{"requested":"gpt-x","upstream":"gpt-x","input_tokens":5,"output_tokens":5,"ms":1}\n' >"$T/usage.jsonl"
+env_av bash "$T/s/av-chat.sh" usage >"$T/u.txt" 2>&1; grep -q '\$18.0000' "$T/u.txt" && grep -q 'no rate' "$T/u.txt" && grep -q 'estimated total: \$18.0000' "$T/u.txt"; ok $? "usage prints per-model and total estimated cost, 'no rate' for unknown"
 ! grep -q 'tok' <<<"$S1"; ok $? "token not in argv"
 
 echo "== av-chat.sh down"
 chat down
 ok "$(rc)" "down exits 0"
-grep -q 'docker rm -f prreview-vylo-chat-api prreview-vylo-chat-postgres' "$STUB_LOG"; ok $? "down removes the api and chat postgres"
+grep -q 'docker rm -fv prreview-vylo-chat-api prreview-vylo-chat-postgres' "$STUB_LOG"; ok $? "down removes the api and chat postgres"
 grep -q 'docker rmi .*prreview-vylo-chat:t1' "$STUB_LOG"; ok $? "down removes prreview-vylo-chat images"
 ! grep -E '^docker (rm|rmi|stop|kill|volume|compose)' "$STUB_LOG" | grep -vE 'prreview-vylo-chat' | grep -q .; ok $? "down touches nothing else"
 ! grep -q 'prreview-admin\|prreview-redis\|pr-stack' "$STUB_LOG"; ok $? "down leaves the voiceLog stack alone"

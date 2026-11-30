@@ -5,7 +5,8 @@
 #   copy only, never into the PR. --only limits pytest to the given paths (relative to apps/<app>).
 # Exit: pytest's code; 3 = dependencies did not install ("av-test: not run: ..."); 2 = bad arguments.
 set -uo pipefail
-SRC="${1:-}"; APP="${2:-}"; shift 2 2>/dev/null || true
+[ "$#" -ge 2 ] || { echo "usage: av-test.sh <src-root> <app> [probe.py ...] [--only <path>...]" >&2; exit 2; }
+SRC="$1"; APP="$2"; shift 2
 [ -d "$SRC/apps/$APP" ] || { echo "usage: av-test.sh <src-root> <app> [probe.py ...] [--only <path>...]  (no $SRC/apps/$APP)" >&2; exit 2; }
 PROBES=(); ONLY=(); mode=probe
 for a in "$@"; do
@@ -31,5 +32,5 @@ timeout 1500 python -m pytest -q -p no:cacheprovider -o log_cli=false -rfE'"$PYT
 rc=$?
 echo "av-test: errors from tests that need Docker (testcontainers) are expected here"
 exit $rc'
-tar -c -C "$STAGE" . | docker run -i --rm --label com.docker.compose.project=prreview --memory 3g --cpus 2 "$IMG" bash -c "$INNER"
+tar -c -C "$STAGE" . | docker run -i --rm --label com.docker.compose.project=prreview --memory 3g --cpus 2 --pids-limit 512 "$IMG" bash -c "$INNER"
 exit "${PIPESTATUS[1]}"
