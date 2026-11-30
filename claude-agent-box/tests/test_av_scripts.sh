@@ -125,6 +125,8 @@ echo "$S1" | grep -q -- '--pids-limit 512'; ok $? "script container has a pids l
 ! echo "$S1" | grep -q 'sh -c .*\$'"'"'' ; ok $? "no quoting tricks"
 STUB_DOCKER_RC=7 env_av bash "$T/s/av-chat.sh" script scripts/eval.py >/dev/null 2>&1; [ -z "$(ls "$T/work"/av-env.* 2>/dev/null)" ]; ok $? "env-file removed when the run fails"
 grep -q 'trap .*rm -f .*EXIT.*INT.*TERM' "$SK/av-chat.sh"; ok $? "env-file removal is trapped (EXIT INT TERM)"
+out=$(env_av bash "$T/s/av-chat.sh" script scripts/eval.py 2>&1); ! echo "$out" | grep -q "unbound variable"; ok $? "the EXIT trap does not trip set -u after script returns"
+grep -q 'umask 077; "$HERE/login.sh"' "$SK/av-chat.sh"; ok $? "the chat login token is written private (umask 077)"
 bash "$T/s/av-test.sh" onlyone >/dev/null 2>&1; [ $? = 2 ]; ok $? "av-test with one argument exits 2"
 printf '{"requested":"claude-sonnet-4-6","upstream":"bedrock-global-anthropic-claude-sonnet-4-6","input_tokens":1000000,"output_tokens":1000000,"ms":10}\n{"requested":"gpt-x","upstream":"gpt-x","input_tokens":5,"output_tokens":5,"ms":1}\n' >"$T/usage.jsonl"
 env_av bash "$T/s/av-chat.sh" usage >"$T/u.txt" 2>&1; grep -q '\$18.0000' "$T/u.txt" && grep -q 'no rate' "$T/u.txt" && grep -q 'estimated total: \$18.0000' "$T/u.txt"; ok $? "usage prints per-model and total estimated cost, 'no rate' for unknown"

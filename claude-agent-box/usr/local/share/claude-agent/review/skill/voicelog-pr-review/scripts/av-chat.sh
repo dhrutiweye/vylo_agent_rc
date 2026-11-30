@@ -61,7 +61,7 @@ cmd_up() {
     "${envs[@]}" "${extra[@]+"${extra[@]}"}" "$img" >/dev/null || die "api did not start"
   printf 'tag=%s\nsrc=%s\n' "$tag" "$src" >"$STATE"
   wait_for 45 curl -sf --max-time 5 "$BASE/api/v1/health" || { docker logs --tail 30 "$API" >&2; die "chat api did not become healthy"; }
-  "$HERE/login.sh" "pr${tag}-a@example.test" "$WORK/chat-jwt" || die "login failed"
+  ( umask 077; "$HERE/login.sh" "pr${tag}-a@example.test" "$WORK/chat-jwt" ) || die "login failed"   # the token file is the user's alone
   echo "av-chat: ready. api $BASE (image $img)"
 }
 
@@ -108,7 +108,8 @@ cmd_script() {
   shift; need_state
   [ -s "$WORK/chat-jwt" ] || die "no login: run 'av-chat.sh up' first"
   local ef; ef=$(mktemp "$WORK/av-env.XXXXXX"); chmod 600 "$ef"
-  trap 'rm -f "$ef"' EXIT INT TERM HUP
+  # Expanded now, not when the trap fires: the local is gone by the time the EXIT trap runs (set -u).
+  trap "rm -f '$ef'" EXIT INT TERM HUP
   printf 'VYLO_EVAL_TOKEN=%s\nDATABASE_URL=%s\n' "$(tr -d '\r\n' <"$WORK/chat-jwt")" "$DBURL" >"$ef"
   docker run --rm --label "$LABEL" --pids-limit 512 --network "container:$API" --env-file "$ef" -v "$SRC/apps/vylo_chat:/eval:ro" -w /eval \
     "prreview-vylo-chat:$TAG" sh -c 'python -c "import yaml" 2>/dev/null || pip install -q pyyaml >/dev/null 2>&1; exec python "$@"' _ \
