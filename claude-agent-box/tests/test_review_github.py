@@ -83,7 +83,9 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(out[0], {"number": 1, "head_sha": "sha1", "author": "alice", "draft": False,
                                   "base": "master", "size": 120, "title": "PR 1"})
         q = [a for a in fake.calls[0] if "search/issues" in a][0]
-        self.assertEqual(q, "search/issues?q=is%3Apr+is%3Aopen+draft%3Afalse+review-requested%3Adhrutiweye"
+        # user-review-requested: only a request naming the owner. review-requested also matches a team the owner
+        # is in, and CODEOWNERS asks the Vylo_reviewer team on every PR, so every PR looked like a request.
+        self.assertEqual(q, "search/issues?q=is%3Apr+is%3Aopen+draft%3Afalse+user-review-requested%3Adhrutiweye"
                             "+repo%3AWeyeTech%2FvoiceLog+base%3Amaster")
 
     def test_pr_maps_fields(self):

@@ -71,7 +71,9 @@ class GitHub:
 
     @_wrapped
     def requested(self, repo):
-        terms = "is:pr is:open draft:false review-requested:%s repo:%s base:master" % (self.owner, repo)
+        # user-review-requested matches only a request that names the owner. review-requested would also match a
+        # request to any team the owner is in, and CODEOWNERS asks the Vylo_reviewer team on every PR.
+        terms = "is:pr is:open draft:false user-review-requested:%s repo:%s base:master" % (self.owner, repo)
         q = "search/issues?q=" + urllib.parse.quote_plus(terms)  # raw spaces make gh hang
         out = []
         for item in self._api(q).get("items", []):

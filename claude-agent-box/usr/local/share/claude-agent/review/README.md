@@ -46,6 +46,10 @@ Risk R1b: docker is root-equivalent on this box, and the review user can now use
   review is posted). So a string of fix-up commits gets one review, when the author asks. A head already reviewed is
   never run again. Two cases still follow a moving head, because the review was asked for and nothing was posted:
   the head moved while the review ran, or before you replied "approve".
+- **Only a request that names you counts.** A request to a team you are in does not: CODEOWNERS asks the
+  Vylo_reviewer team on every PR, so counting it would review every PR. The poll searches
+  `user-review-requested:`, not `review-requested:`. If the team ever turns on GitHub's automatic reviewer
+  assignment, GitHub turns the team request into one naming people, and that will count.
 
 ## AudioVerse runs
 
