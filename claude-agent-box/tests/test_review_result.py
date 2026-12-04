@@ -96,6 +96,15 @@ class TestLoad(unittest.TestCase):
         self.write(good(not_run_reason=""))
         self.refused()
 
+    def test_titles_up_to_120_characters_load(self):
+        # The schema and UNATTENDED.md allow 120; #780 and #787 were refused at 105 and 110 because the Chat
+        # bullet length (100) used to share this limit's name and replaced it.
+        self.write(good(verdict="blocked", blockers=[{"title": "b" * 120, "detail": "d"}],
+                        decisions=[{"title": "d" * 110, "question": "q"}]))
+        self.assertEqual(rr.load(self.run, self.uid, SHA)["blockers"][0]["title"], "b" * 120)
+        self.write(good(verdict="blocked", blockers=[{"title": "b" * 121, "detail": "d"}]))
+        self.refused("blockers title is over 120 characters")
+
     def test_ran_on_stack_needs_no_reason(self):
         self.write(good(ran_on_stack=True, not_run_reason=None))
         self.assertTrue(rr.load(self.run, self.uid, SHA)["ran_on_stack"])

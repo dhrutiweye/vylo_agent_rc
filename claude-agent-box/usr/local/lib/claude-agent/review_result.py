@@ -123,7 +123,7 @@ def _one_line(s):
 
 
 MAX_BULLETS = 5      # the Chat message lists at most this many titles, then "+k more"
-MAX_TITLE = 100      # one bullet's characters
+MAX_BULLET = 100     # one bullet's characters in the Chat note (not MAX_TITLE: a second MAX_TITLE replaced the check's 120)
 MAX_HEAD = 90        # the PR title's characters in the first line
 
 
@@ -169,7 +169,7 @@ def chat_text(entry, pr, result, dry_run, own=False, link=None, report=None):
     top = BR.join(head)
     if items:
         shown = items[:MAX_BULLETS]
-        listing = ["%d. %s" % (i, (_cut(t, MAX_TITLE))) for i, t in enumerate(shown, 1)]
+        listing = ["%d. %s" % (i, (_cut(t, MAX_BULLET))) for i, t in enumerate(shown, 1)]
         if len(items) > len(shown):
             listing.append("%d. +%d more" % (len(shown) + 1, len(items) - len(shown)))
         top += BR + "**%s**\n" % label + "\n".join(listing)
