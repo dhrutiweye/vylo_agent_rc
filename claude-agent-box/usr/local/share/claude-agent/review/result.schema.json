@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PR review result (out/result.json)",
+  "description": "What the unattended review session writes. review_result.py validates the same shape by hand; verdict is blocked exactly when blockers is non-empty; not_run_reason is a non-empty string when ran_on_stack is false.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sha", "verdict", "ran_on_stack", "not_run_reason", "blockers", "decisions", "suggestions", "contract", "review_body", "report_path"],
+  "properties": {
+    "sha": {"type": "string", "description": "The head commit reviewed, exactly as given in in/pr.json."},
+    "verdict": {"enum": ["clean", "blocked"]},
+    "ran_on_stack": {"type": "boolean"},
+    "not_run_reason": {"type": ["string", "null"]},
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["title", "detail"],
+        "properties": {"title": {"type": "string", "maxLength": 120}, "detail": {"type": "string"}}
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["title", "question"],
+        "properties": {"title": {"type": "string", "maxLength": 120}, "question": {"type": "string"}}
+      }
+    },
+    "suggestions": {"type": "array", "items": {"type": "string"}},
+    "contract": {
+      "type": "object", "additionalProperties": false, "required": ["breaking", "additive", "frontend_owner"],
+      "properties": {
+        "breaking": {"type": "array", "items": {"type": "string"}},
+        "additive": {"type": "array", "items": {"type": "string"}},
+        "frontend_owner": {"type": ["string", "null"]}
+      }
+    },
+    "review_body": {"type": "string", "minLength": 1},
+    "report_path": {"type": "string"}
+  }
+}

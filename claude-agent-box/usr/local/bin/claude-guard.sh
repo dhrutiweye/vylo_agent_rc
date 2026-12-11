@@ -40,12 +40,37 @@ decide() {  # $1 = ask|deny   $2 = reason
   local d=$1 r=$2
   if [ "$d" = ask ] && [ -n "${CLAUDE_AGENT_JOB:-}" ]; then   # a scheduled job has nobody to ask: refuse, and say so
     d=deny; r="$r Needs the user's approval, and a scheduled job cannot ask: report it on a 'NEEDS YOU:' line instead."
+  elif [ "$d" = ask ] && [ -n "${CLAUDE_AGENT_REVIEW:-}" ]; then   # a review run has nobody to ask either
+    d=deny; r="$r Needs the user's approval, and a review run cannot ask: note it in out/result.json instead."
   fi
   set -- "$d" "$r"
   "$AUDIT" --guard "$session" "$tool" "$1" 2>/dev/null || true
   jq -nc --arg d "$1" --arg r "$2" \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:$d,permissionDecisionReason:$r}}'
   exit 0
+}
+REVIEW_DENY="Review runs never post; write out/result.json"
+KEY_DENY="Review runs may not touch the model proxy container or its key"
+review_seg() {  # $1 = one command segment: in a review run (CLAUDE_AGENT_REVIEW set) refuse anything that posts or pushes
+  local -a t; read -r -a t <<<"$1"
+  local i=1
+  # the model proxy holds the gateway key: no reading it from the container, a mount of it, or /run/secrets at all
+  [[ $1 == *"/run/secrets"* ]] && decide deny "$KEY_DENY"
+  if [[ ${t[0]:-} == docker ]]; then
+    [[ $1 == *prreview-llm-proxy* || $1 == *staging-litellm-key* || $1 == */var/lib/claude-review* ]] && decide deny "$KEY_DENY"
+    [[ $1 =~ (-v|--volume|--mount)[[:space:]=]+(type=bind,)?(src=|source=)?(/|/var|/var/lib)(:|,|[[:space:]]|$) ]] && decide deny "$KEY_DENY"
+  fi
+  case "${t[0]:-}" in
+    git)
+      while [ "$i" -lt "${#t[@]}" ]; do               # skip git's own options (-C dir, -c k=v, --git-dir=...)
+        case "${t[$i]}" in -C|-c|--git-dir|--work-tree|--namespace) i=$((i+2)) ;; -*) i=$((i+1)) ;; *) break ;; esac
+      done
+      case "${t[$i]:-}" in push|commit) decide deny "$REVIEW_DENY" ;; esac ;;
+    gh)
+      case "${t[1]:-} ${t[2]:-}" in
+        "pr review"|"pr comment"|"pr edit"|"pr checkout"|"pr create"|"issue comment"|"issue create") decide deny "$REVIEW_DENY" ;;
+      esac ;;
+  esac
 }
 protected() { [[ "$1" =~ $PROTECTED ]]; }
 
@@ -328,6 +353,7 @@ check_gh() {  # $1 = whole segment starting with "gh"
         [[ "$s" =~ [Mm]utation ]] && decide deny "GraphQL mutations are writes."
       elif [[ "$s" =~ (-X|--method)[[:space:]=]*(POST|PUT|PATCH|DELETE) ]] \
         || { [[ "$s" =~ (^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]=]|$) ]] && ! [[ "$s" =~ (-X|--method)[[:space:]=]*GET ]]; }; then
+        [ -n "${CLAUDE_AGENT_REVIEW:-}" ] && decide deny "$REVIEW_DENY"
         decide deny "gh api writes are not allowed."
       fi ;;
     search|browse|status|help|version|--version|completion|"") ;;
@@ -410,6 +436,7 @@ scan() {  # $1 = command text; $2 = recursion depth
     [[ $seg =~ ^export[[:space:]].*(GIT_DIR|GIT_WORK_TREE)= ]] && wd="?"     # for the rest of the command
     while [[ $seg =~ ^([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|sudo|env|time|nohup|nice|command|exec|xargs|do|then|else|elif|if|while|until|!|\{)[[:space:]]+(.*)$ ]]; do seg=${BASH_REMATCH[2]}; done
     [ -z "$seg" ] && continue
+    [ -n "${CLAUDE_AGENT_REVIEW:-}" ] && review_seg "$seg"
     case "$seg" in
       cd|"cd "*|"pushd "*)
         local arg=${seg#cd}; arg=${arg#pushd}; arg=$(sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' <<<"$arg")
@@ -518,6 +545,9 @@ mcp_check() {
   [[ $lname == top_up* ]] && write=1
   [ "$write" = 0 ] && return 0
 
+  if [ -n "${CLAUDE_AGENT_REVIEW:-}" ] && { [ "$is_atl" = 1 ] || [ "$is_gh" = 1 ]; }; then
+    decide deny "$REVIEW_DENY"                        # a review run writes out/result.json, never Jira, Confluence or GitHub
+  fi
   if [ "$is_prod" = 1 ]; then
     decide deny "Production systems are read-only for agents (${server})."
   fi

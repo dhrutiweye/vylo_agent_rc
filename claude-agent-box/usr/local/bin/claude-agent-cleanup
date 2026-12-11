@@ -2,7 +2,7 @@
 """Daily disk cleanup for the agent box (root, claude-agent-cleanup.timer, 09:00 IST). The disk is small; this keeps
 it from filling again. Each step is independent: one that fails is logged and the rest still run.
 
-  1 Docker       images unused for 72 h, anonymous unused volumes (never -a), build cache older than 72 h
+  1 Docker       every unused image, anonymous unused volumes (never -a), build cache older than 72 h
   2 Journal      journalctl --vacuum-time=7d
   3 /tmp         /tmp/claude-<uid>: files whose mtime AND atime are over 2 days old, then empty subfolders
   4 Results      each active person's ~/.claude/chat-results/* and job-results/* over 14 days old, and
@@ -161,7 +161,9 @@ def _check(rc, what):
 def step_docker(cfg):
     if not cfg.which("docker"):
         return {"freed": 0, "skipped": True}
-    cmds = [["docker", "image", "prune", "-a", "-f", "--filter", "until=" + DOCKER_AGE],
+    cmds = [["docker", "image", "prune", "-a", "-f"],                # every image no container uses: a review
+                                                                      # stack pulls its images back, and a day's
+                                                                      # pulls had held a review below its 10 GB
             ["docker", "volume", "prune", "-f"],                      # never -a: that would take named volumes
             ["docker", "builder", "prune", "-f", "--filter", "until=" + DOCKER_AGE]]
     freed, bad = 0, []

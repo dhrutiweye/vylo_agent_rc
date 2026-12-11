@@ -368,5 +368,41 @@ t deny  Bash "for b in x; do git push origin master; done"
 t deny  Bash "if true; then git push origin main; fi"
 t deny  Bash "while false; do kubectl delete pod x; done"
 
+echo "== review runs (CLAUDE_AGENT_REVIEW): nothing is posted or pushed"
+R=WeyeTech/voiceLog#1@abc
+for c in "gh pr review 1 --comment -b x" "gh pr review 1 --request-changes -b x" "gh pr comment 1 -b x" "gh pr edit 1 --title x" \
+         "gh pr checkout 1" "gh pr create --draft --title x" "gh issue comment 1 -b x" "gh issue create --title x" \
+         "git push origin x" "cd /tmp && git push origin x" "FOO=1 gh pr comment 1 -b x" "git -C /tmp push origin x" "git commit -m x" \
+         "gh api -X POST repos/a/b/issues/1/comments" "gh api repos/a/b/issues/1/comments -f body=x"; do
+  CLAUDE_AGENT_REVIEW=$R t deny Bash "$c"
+done
+CLAUDE_AGENT_REVIEW=$R t deny mcp__wheelseye-jira-mcp__jira_mcp-jira_add_comment '{}'
+CLAUDE_AGENT_REVIEW=$R t deny mcp__wheelseye-jira-mcp__jira_mcp-jira_create_issue '{}'
+CLAUDE_AGENT_REVIEW=$R t deny mcp__wheelseye-jira-mcp__jira_mcp-confluence_create_page '{}'
+CLAUDE_AGENT_REVIEW=$R t deny mcp__plugin_github_github__add_issue_comment '{}'
+for c in "gh pr view 1" "gh pr diff 1" "git diff" "git log --oneline" "git -C /tmp log" "gh api repos/a/b/pulls/1"; do
+  CLAUDE_AGENT_REVIEW=$R t allow Bash "$c"
+done
+CLAUDE_AGENT_REVIEW=$R t allow mcp__wheelseye-jira-mcp__jira_mcp-jira_get_issue '{}'
+CLAUDE_AGENT_REVIEW=$R t allow mcp__plugin_github_github__get_pull_request '{}'
+for c in "docker exec prreview-llm-proxy cat /run/secrets/llm-key" "docker cp prreview-llm-proxy:/run/secrets/llm-key /tmp/k" \
+         "docker inspect prreview-llm-proxy" "docker logs prreview-llm-proxy" "docker commit prreview-llm-proxy x" \
+         "docker export prreview-llm-proxy" "docker top prreview-llm-proxy" "docker attach prreview-llm-proxy" \
+         "sudo docker exec -it prreview-llm-proxy sh" "cd /tmp && docker exec prreview-llm-proxy env" \
+         "docker run --rm -v /var/lib/claude-review/o/staging-litellm-key:/k alpine cat /k" \
+         "docker run --rm --mount type=bind,src=/var/lib/claude-review,dst=/m alpine ls /m" \
+         "docker create -v staging-litellm-key:/k alpine" "docker run --volumes-from prreview-llm-proxy alpine cat /run/secrets/llm-key" \
+         "docker run -v /var/lib:/v alpine ls /v" "docker run -v /:/host alpine ls /host" \
+         "cat /run/secrets/llm-key" "ls /run/secrets" "bash -c 'cat /run/secrets/llm-key'" "echo hi && cat /run/secrets/x"; do
+  CLAUDE_AGENT_REVIEW=$R t deny Bash "$c"
+done
+for c in "docker ps" "docker build -t img:test ." "docker run --rm hello-world" "docker run --rm -v \$PWD/out:/out alpine ls /out" \
+         "docker exec prreview-chat-api ls" "docker compose logs web"; do
+  CLAUDE_AGENT_REVIEW=$R t allow Bash "$c"
+done
+CLAUDE_AGENT_JOB= CLAUDE_AGENT_REVIEW=$R t deny Bash "git reset --hard"          # an ask has nobody to answer it
+CLAUDE_AGENT_JOB= t ask Bash "git reset --hard"                                  # ...but is still an ask without the variable
+CLAUDE_AGENT_JOB= t allow Bash "gh pr review 12 --comment -b ok"                 # unchanged for a normal session
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

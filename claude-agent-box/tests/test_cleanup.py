@@ -100,7 +100,7 @@ class DockerJournal(Base):
     def test_docker_commands_exactly(self):
         cl.step_docker(self.cfg())
         self.assertEqual(self.run_.argvs(), [
-            ["docker", "image", "prune", "-a", "-f", "--filter", "until=72h"],
+            ["docker", "image", "prune", "-a", "-f"],      # every unused image, however new (it pulls back)
             ["docker", "volume", "prune", "-f"],
             ["docker", "builder", "prune", "-f", "--filter", "until=72h"]])
 

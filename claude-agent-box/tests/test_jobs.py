@@ -197,6 +197,22 @@ class TestOutbox(unittest.TestCase):
         self.assertEqual(os.waitpid(pid, 0)[1], 0)
         self.assertFalse(ob.user_file_exists(self.home, uid, ob.INBOX, "a0123456789.json"))
 
+    def test_review_source_is_accepted_and_labelled(self):
+        ob.write(self.home, "x", "review")
+        self.assertEqual(ob.take(self.home, UID)[0]["source"], "review")
+        self.assertEqual(ob.label("review"), "[review]")
+
+    def test_the_source_the_review_runner_passes_is_accepted(self):
+        import importlib.machinery
+        import importlib.util
+        path = os.path.join(os.path.dirname(__file__), "..", "usr", "local", "bin", "claude-review-runner")
+        loader = importlib.machinery.SourceFileLoader("claude_review_runner_bin", path)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        self.assertRegex(mod.NOTIFY_SOURCE, ob.SOURCE_RE)
+        with open(path) as f:
+            self.assertIn('"--source", NOTIFY_SOURCE', f.read())
+
     def test_labels(self):
         self.assertEqual(ob.label("agent"), "[agent]"); self.assertEqual(ob.label("job:standup"), "[job standup]")
 

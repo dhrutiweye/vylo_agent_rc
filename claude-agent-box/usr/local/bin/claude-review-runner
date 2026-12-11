@@ -1,0 +1,238 @@
+#!/usr/bin/python3 -I
+"""PR review runner (root service, claude-review-runner.service). Every 30 s it takes review requests from the chat
+bridge's inbox and from GitHub, runs one unattended review at a time as the review user in a capped systemd unit,
+posts the result to GitHub as the owner and messages the owner in Chat. Settings: /etc/claude-code/review-runner.env;
+see review_runner.py.
+"""
+import json
+import logging
+import os
+import pwd
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, "/usr/local/lib/claude-agent")
+import review_config  # noqa: E402
+import review_github  # noqa: E402
+import review_prepare  # noqa: E402
+import review_runner  # noqa: E402
+
+log = logging.getLogger("claude-review-runner")
+NOTIFY_SOURCE = "review"  # agent_outbox.SOURCE_RE must accept it
+PEOPLE = os.environ.get("PEOPLE_FILE", "/etc/claude-agent/people.json")
+
+
+class SystemHost:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.owner = cfg["REVIEW_OWNER"]
+        self.inbox_dir = os.path.join(cfg["REVIEW_STATE_DIR"], self.owner, "inbox")
+        self.gh = review_github.GitHub(self._as_owner, cfg["REVIEW_GH_LOGIN"])
+        secrets = os.path.join(pwd.getpwnam(self.owner).pw_dir, ".claude", "wheelseye-secrets.env")
+        try:
+            self.jira = review_prepare.Jira.from_file(secrets)
+        except OSError:
+            log.warning("no Jira credentials at %s; Jira context is left out", secrets)
+            self.jira = None
+
+    # ------------------------------------------------------------------ commands
+    def run(self, argv, stdin=None):
+        r = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=600, cwd="/")
+        return r.returncode, r.stdout
+
+    def _as_owner(self, argv, stdin=None):
+        return self.run(["runuser", "-u", self.owner, "--"] + list(argv), stdin=stdin)
+
+    def gh_ok(self):
+        try:
+            return self._as_owner(["gh", "auth", "status"])[0] == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def jira_ok(self):
+        if self.jira is None:
+            return True  # nothing configured: Jira context is simply left out
+        try:
+            self.jira._get("/rest/api/3/myself")
+            return True
+        except Exception:  # noqa: BLE001 - any failure means the token check failed
+            return False
+
+    # ------------------------------------------------------------------ people and chat
+    def _people(self):
+        try:
+            with open(PEOPLE) as f:
+                return json.load(f).get("people", [])
+        except (OSError, ValueError):
+            return []
+
+    def _notify_user(self, user, text):
+        home = pwd.getpwnam(user).pw_dir
+        r = subprocess.run(["runuser", "-u", user, "--", "env", "HOME=" + home, "/usr/local/bin/notify-me",
+                            "--source", NOTIFY_SOURCE], input=text, capture_output=True, text=True, timeout=30, cwd="/")
+        if r.returncode != 0:
+            log.warning("could not queue a message for %s: %s", user, r.stderr.strip()[:200])
+
+    def notify(self, text):
+        self._notify_user(self.owner, text)
+
+    def notify_person(self, name, text):
+        for p in self._people():
+            if isinstance(p, dict) and str(p.get("name", "")).lower() == str(name).lower() and p.get("linux_user"):
+                return self._notify_user(p["linux_user"], text)
+        log.warning("no such person in people.json: %r", name)
+
+    # ------------------------------------------------------------------ inbox, runs, units
+    def read_inbox(self):
+        return review_runner.read_inbox_dir(self.inbox_dir)
+
+    def launch(self, argv, out_path):
+        # a file, not a pipe: Claude's JSON can be bigger than the pipe buffer and the unit would block.
+        # stderr goes to session.err beside it (root-owned run folder); the runner only logs its tail on a failure.
+        fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        efd = os.open(os.path.join(os.path.dirname(out_path), "session.err"),
+                      os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as out, os.fdopen(efd, "w") as err:
+            log.info("starting review run: %s", " ".join(argv[argv.index("--unit") + 1:argv.index("--unit") + 2]))
+            return subprocess.Popen(argv, stdout=out, stderr=err, cwd="/")
+
+    def running_review_units(self):
+        return review_runner.running_review_units(self.cfg["REVIEW_USER"])
+
+    def mem_available_gb(self):
+        """MemAvailable from /proc/meminfo; 0 if it cannot be read (the gate then waits)."""
+        try:
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        return int(line.split()[1]) / 1024 / 1024
+        except (OSError, ValueError, IndexError):
+            pass
+        return 0.0
+
+    def disk_free_gb(self):
+        try:
+            st = os.statvfs("/")
+            return st.f_bavail * st.f_frsize / 1024 ** 3
+        except OSError:
+            return 0.0
+
+    def teardown(self, deep=False):
+        """The review stack down (containers, volumes, images, build copies) and the build cache capped, as the review
+        user. deep: the lower cache cap, for when disk is short. No secret is passed."""
+        u = self.cfg["REVIEW_USER"]
+        home = "/home/" + u
+        argv = ["runuser", "-u", u, "--", "env", "-i", "HOME=" + home, "USER=" + u,
+                "PATH=/usr/local/bin:/usr/bin:/bin", "PR_STACK_PROJECT=prreview",
+                "PR_REVIEW_WORK=" + home + "/.cache/prreview",
+                "/usr/local/share/claude-agent/review/skill/voicelog-pr-review/scripts/pr-stack.sh", "down-all"]
+        if deep:
+            argv.append("--deep")
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=300, cwd="/")
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("stack teardown failed: %s", e)
+            return False
+        if r.returncode != 0:
+            log.warning("stack teardown exited %d: %s", r.returncode, (r.stderr or r.stdout).strip()[-300:])
+            return False
+        return True
+
+    PROXY_NAME = "prreview-llm-proxy"
+    PROXY_FILE = "/usr/local/lib/claude-agent/llm_alias_proxy.py"
+
+    def _docker(self, args, timeout=60):
+        r = subprocess.run(["docker"] + args, capture_output=True, text=True, timeout=timeout, cwd="/")
+        return r.returncode, (r.stderr or r.stdout)
+
+    def start_llm_proxy(self, run_dir):
+        """The model-name proxy as a container on prreview-net. It alone holds the staging key (mounted read-only from
+        a root-only file); the key's content is never read here, never in argv, env or a log. False on any failure."""
+        key_file = self.cfg.get("REVIEW_LLM_KEY_FILE") or os.path.join(
+            self.cfg["REVIEW_STATE_DIR"], self.owner, "staging-litellm-key")
+        self.llm_proxy_permanent_failure = ""
+        try:
+            if not os.path.isfile(key_file):
+                log.warning("model proxy not started: no key file at %s", key_file)
+                self.llm_proxy_permanent_failure = "key file missing"
+                return False
+            self._docker(["rm", "-f", self.PROXY_NAME])
+            # prreview-net exists only while the stack's infra compose has run (down-all removes it): create it with the
+            # labels compose gives it, so the later `up-dir` reuses it instead of refusing a network it did not make
+            if self._docker(["network", "inspect", "prreview-net"])[0] != 0:
+                self._docker(["network", "create", "--label", "com.docker.compose.project=prreview",
+                              "--label", "com.docker.compose.network=vylo-dev", "prreview-net"])
+            llm_dir = os.path.join(run_dir, "llm")
+            os.makedirs(llm_dir, exist_ok=True)
+            os.chmod(llm_dir, 0o755)
+            rc, out = self._docker([
+                "run", "-d", "--name", self.PROXY_NAME, "--network", "prreview-net",
+                "--label", "claude-review.llm-proxy=1", "--memory", "256m", "--read-only", "--tmpfs", "/tmp",
+                "-v", "%s:/app/proxy.py:ro" % self.PROXY_FILE, "-v", "%s:/run/secrets/llm-key:ro" % key_file,
+                "-v", "%s:/var/log/llm-proxy" % llm_dir,
+                "-e", "LLM_PROXY_MAX_REQUESTS=%d" % int(self.cfg["REVIEW_LLM_MAX_REQUESTS"]),
+                "-e", "LLM_PROXY_MAX_TOKENS=%d" % int(self.cfg["REVIEW_LLM_MAX_TOKENS"]),
+                "-e", "LLM_PROXY_UPSTREAM=%s" % self.cfg["REVIEW_LLM_UPSTREAM"],
+                "python:3.12-slim", "python", "/app/proxy.py"], timeout=300)
+            if rc != 0:
+                log.warning("model proxy did not start: docker run exited %d: %s", rc, out.strip()[-200:])
+                self.stop_llm_proxy()
+                return False
+            probe = "import urllib.request;urllib.request.urlopen('http://127.0.0.1:4000/health')"
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                if self._docker(["exec", self.PROXY_NAME, "python", "-c", probe], timeout=15)[0] == 0:
+                    return True
+                time.sleep(1)
+            log.warning("model proxy did not answer /health within 20 s")
+            self.stop_llm_proxy()
+            return False
+        except Exception as e:  # noqa: BLE001 - never raise into the runner
+            log.warning("model proxy start failed: %s", type(e).__name__)
+            try:
+                self.stop_llm_proxy()
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+
+    def stop_llm_proxy(self):
+        try:
+            self._docker(["rm", "-f", self.PROXY_NAME])
+        except Exception as e:  # noqa: BLE001
+            log.warning("model proxy stop failed: %s", type(e).__name__)
+
+    def uid(self, user):
+        return pwd.getpwnam(user).pw_uid
+
+    def owner_home(self):
+        return pwd.getpwnam(self.owner).pw_dir
+
+    def owner_ids(self):
+        p = pwd.getpwnam(self.owner)
+        return p.pw_uid, p.pw_gid
+
+
+def main():
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
+    cfg = review_config.load()
+    runner = review_runner.Runner(SystemHost(cfg), cfg)
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    log.info("review runner started for %s on %s (dry run: %s, stack: %s for %s)", cfg["REVIEW_OWNER"],
+             ",".join(cfg["REVIEW_REPOS"]), cfg["REVIEW_DRY_RUN"], cfg["REVIEW_STACK"],
+             ",".join(cfg["REVIEW_STACK_REPOS"]) or "no repo")
+    while not stop.is_set():
+        try:
+            runner.tick()
+        except Exception:  # noqa: BLE001 - keep the loop alive
+            log.exception("tick failed")
+        stop.wait(30)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
