@@ -1,0 +1,16 @@
+[Unit]
+Description=Vylo PR review runner (unattended pull request reviews for the box owner)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Root: it fetches PR inputs and posts reviews with the owner's tokens, and starts each review as the review user
+# (no credentials) in a capped transient unit.
+User=root
+ExecStart=/usr/local/bin/claude-review-runner
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+cwd=@T@/vl docker images
+git -C @T@/vl fetch -q origin pull/123/head master
+git -C @T@/vl rev-parse FETCH_HEAD
+git -C @T@/vl worktree add -q --detach @T@/work/voiceLog-pr123 0123456789abcdef0123456789abcdef01234567
+git -C @T@/work/voiceLog-pr123 log -1 --format=%h %s
+mvn -q -pl web,admin,heimdall -am -DskipTests package
+cwd=@T@/vl docker build -q --build-arg MODULE=web -t voicelog-web:pr123 @T@/work/voiceLog-pr123
+cwd=@T@/vl docker build -q --build-arg MODULE=admin -t voicelog-admin:pr123 @T@/work/voiceLog-pr123
+cwd=@T@/vl docker build -q --build-arg MODULE=heimdall -t voicelog-heimdall:pr123 @T@/work/voiceLog-pr123
+cwd=@T@/dev docker compose --env-file .env -f docker-compose.infra.yml up -d
+cwd=@T@/vl docker exec vylo-dev-mongo-1 mongosh --quiet --eval 1
+cwd=@T@/vl docker exec vylo-dev-postgres-1 pg_isready -q
+cwd=@T@/vl docker cp @T@/dev/seed/mongo/seed-mongo.js vylo-dev-mongo-1:/tmp/seed-mongo.js
+cwd=@T@/vl docker exec vylo-dev-mongo-1 mongosh --quiet /tmp/seed-mongo.js
+cwd=@T@/dev docker compose --env-file .env -f compose/voicelog.dev.yml -f @T@/work/pr123.images.yml up -d --no-build --force-recreate
+curl -s -o /dev/null -w %{http_code} http://localhost:18080/web/actuator/health
+curl -s -o /dev/null -w %{http_code} http://localhost:18081/admin/actuator/health
+curl -s -o /dev/null -w %{http_code} http://localhost:18082/ums/actuator/health

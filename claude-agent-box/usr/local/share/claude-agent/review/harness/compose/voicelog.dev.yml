@@ -1,0 +1,89 @@
+name: prreview
+
+networks:
+  vylo-dev:
+    name: prreview-net
+    external: true
+
+# No AWS credentials here: /aws is an empty directory pr-stack.sh creates ($PR_FAKE_AWS). S3 is only
+# touched during the pipeline (not at boot), so nothing needs it to boot.
+x-aws-env: &aws-env
+  AWS_REGION: ${AWS_DEFAULT_REGION:-ap-south-1}
+  AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-ap-south-1}
+  AWS_PROFILE: ${AWS_PROFILE:-default}
+  AWS_SHARED_CREDENTIALS_FILE: /aws/credentials
+  AWS_CONFIG_FILE: /aws/config
+
+services:
+  heimdall:
+    image: prreview-voicelog-heimdall:${PR_TAG:-none}
+    mem_limit: 1g
+    cpus: 0.5
+    environment:
+      <<: *aws-env
+      env: dev
+      SPRING_PROFILES_ACTIVE: dev
+      JVM_OPTIONS: "-Xms128m -Xmx768m"
+      SPRING_CONFIG_ADDITIONAL_LOCATION: optional:file:/config/application-dev.properties
+      PG_VYLO_MASTER_USER: ${PG_VYLO_MASTER_USER:-vylo}
+      PG_VYLO_MASTER_PASSWORD: ${PG_VYLO_MASTER_PASSWORD:-vylo}
+      SUPER_ADMIN_TOKEN: ${SUPER_ADMIN_TOKEN:-dev-super-admin-token}
+      # JwtAuthFilter reads this exact var name via raw System.getenv() (not the
+      # Spring `multiverse.super-admin.token` property) — must match AudioVerse's
+      # SUPER_ADMIN_TOKEN for the internal-path super-admin bypass to work.
+      MULTIVERSE_SUPER_ADMIN_TOKEN: ${SUPER_ADMIN_TOKEN:-dev-super-admin-token}
+    volumes:
+      - ../config/heimdall-application-dev.properties:/config/application-dev.properties:ro
+      - ${PR_FAKE_AWS:-/nonexistent}:/aws:ro
+    networks: [vylo-dev]
+    ports: ["127.0.0.1:28082:8080"]
+
+  web:
+    image: prreview-voicelog-web:${PR_TAG:-none}
+    mem_limit: 1g
+    cpus: 0.5
+    environment:
+      <<: *aws-env
+      env: dev
+      SPRING_PROFILES_ACTIVE: dev
+      JVM_OPTIONS: "-Xms128m -Xmx768m"
+      SPRING_CONFIG_ADDITIONAL_LOCATION: optional:file:/config/application-dev.properties
+      PG_VYLO_MASTER_USER: ${PG_VYLO_MASTER_USER:-vylo}
+      PG_VYLO_MASTER_PASSWORD: ${PG_VYLO_MASTER_PASSWORD:-vylo}
+      SUPER_ADMIN_TOKEN: ${SUPER_ADMIN_TOKEN:-dev-super-admin-token}
+      # A fresh random AES key per run (pr-stack.sh writes CALENDAR_KEY). Spring reads this exact
+      # environment name; the properties file must not carry the key.
+      calendar.token.local.master-key: ${CALENDAR_KEY:-}
+      # Off by default in dev: the commerce module (voiceLog #495) opens its own datasource,
+      # defaulting to jdbc:postgresql://localhost:5432/voicelog — which inside this container is
+      # not Postgres, so the Spring context fails and web exits(1) on boot. There is no commerce
+      # database or schema in the dev stack to point it at either. Set COMMERCE_ENABLED=true and
+      # COMMERCE_DB_URL to work on commerce itself.
+      COMMERCE_ENABLED: ${COMMERCE_ENABLED:-false}
+      COMMERCE_DB_URL: ${COMMERCE_DB_URL:-jdbc:postgresql://postgres:5432/vylo_master}
+    volumes:
+      - ../config/web-application-dev.properties:/config/application-dev.properties:ro
+      - ${PR_FAKE_AWS:-/nonexistent}:/aws:ro
+    networks: [vylo-dev]
+    ports: ["127.0.0.1:28080:8080"]
+    depends_on: [heimdall]
+
+  admin:
+    image: prreview-voicelog-admin:${PR_TAG:-none}
+    mem_limit: 1g
+    cpus: 0.5
+    environment:
+      <<: *aws-env
+      env: dev
+      SPRING_PROFILES_ACTIVE: dev
+      JVM_OPTIONS: "-Xms128m -Xmx768m"
+      SPRING_CONFIG_ADDITIONAL_LOCATION: optional:file:/config/application-dev.properties
+      PG_VYLO_MASTER_USER: ${PG_VYLO_MASTER_USER:-vylo}
+      PG_VYLO_MASTER_PASSWORD: ${PG_VYLO_MASTER_PASSWORD:-vylo}
+      SUPER_ADMIN_TOKEN: ${SUPER_ADMIN_TOKEN:-dev-super-admin-token}
+    volumes:
+      - ../config/admin-application-dev.properties:/config/application-dev.properties:ro
+      - ${PR_FAKE_AWS:-/nonexistent}:/aws:ro
+    networks: [vylo-dev]
+    ports: ["127.0.0.1:28081:8080"]
+    depends_on: [heimdall]

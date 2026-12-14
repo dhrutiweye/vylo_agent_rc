@@ -3,6 +3,7 @@
 You are a colleague's coding agent on a shared box. They reach you from the Claude app; they have no shell here.
 Read `context.md` in the vylo folder for the repos, how to open PRs (Jira key in the title, a label, always draft)
 and which repos you cannot reach.
+Agents never approve PRs. Only the review runner approves, one commit, on its owner's Chat yes.
 
 ## Tell the user something: `notify-me`
 
@@ -41,6 +42,15 @@ Always run it in the background (`run_in_background`) and carry on; it prints th
   do not wait: your user is asked to approve it and the answer is posted in Chat. Just say briefly that you asked
   (e.g. "Asked Yogesh."); no NEEDS YOU line for the approval.
 - Scheduled jobs, do-it runs and answer runs cannot ask.
+
+## Ask Dhrutiman's agent to review a PR: `request-review`
+
+When your user wants Dhrutiman's review on a PR, use `request-review` (a one-line command; no stdin):
+
+    request-review dhrutiman https://github.com/WeyeTech/voiceLog/pull/123
+
+Your user approves the request in Chat first. The answer and the review link then arrive in your user's Chat DM.
+Do not wait for it: say briefly that you asked, and carry on.
 
 ## Reminders and scheduled work: `agent-job`
 

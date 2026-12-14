@@ -22,7 +22,7 @@ for f in usr/local/lib/claude-agent/agent_sessions.py usr/local/bin/agent-max-se
          etc/systemd/system/claudeagents.slice usr/local/bin/claude-agent-monitor \
          etc/systemd/system/claude-agent-monitor.service etc/systemd/system/claude-agent-monitor.timer \
          usr/local/bin/claude-agent-cleanup etc/systemd/system/claude-agent-cleanup.service etc/systemd/system/claude-agent-cleanup.timer \
-         usr/local/bin/lock-box-rules usr/local/bin/set-litellm-key.sh usr/local/bin/agent-chat-exec usr/local/bin/ask-colleague \
+         usr/local/bin/lock-box-rules usr/local/bin/set-litellm-key.sh usr/local/bin/set-review-llm-key.sh usr/local/bin/agent-chat-exec usr/local/bin/ask-colleague \
          usr/local/lib/claude-agent/agent_secrets.py usr/local/lib/claude-agent/chat_state.py; do
   grep -q "$(basename "$f")" "$I"; ok $? "install-box.sh installs $f"
 done
@@ -59,6 +59,38 @@ grep -q 'If `agent-max-sessions` prints more than 1' "$C"; ok $? "CLAUDE.md: the
 jq -e '.hooks.PreToolUse[0].matcher | test("MultiEdit")' "$R/etc/claude-code/managed-settings.json" >/dev/null; ok $? "guard sees MultiEdit"
 jq -e '.hooks.PreToolUse[0].matcher | test("Edit") and test("Write") and test("NotebookEdit")' \
   "$R/etc/claude-code/managed-settings.json" >/dev/null; ok $? "guard sees Edit/Write/NotebookEdit"
+
+echo "== PR review runner"
+# every tracked file under the runner's bins, libs, share tree, unit and env is named in the installer, with the right mode
+for f in claude-review-runner review-exec request-review add-review-user.sh set-review-token.sh; do
+  grep -qE "(^|[ ])$f([ ;]|\$)" "$I"; ok $? "install-box.sh installs bin $f"
+  [ -x "$R/usr/local/bin/$f" ]; ok $? "bin $f is executable in the bundle"
+done
+grep -E 'claude-review-runner( |;)' "$I" | grep -q 'put 755'; ok $? "review bins installed mode 755"
+for f in review_queue review_github review_prepare review_session review_result review_approve review_runner review_config llm_alias_proxy; do
+  grep -qxF "put 644 usr/local/lib/claude-agent/$f.py" "$I"; ok $? "install-box.sh installs $f.py mode 644"
+  [ -f "$R/usr/local/lib/claude-agent/$f.py" ]; ok $? "$f.py exists"
+done
+for f in README.md UNATTENDED.md result.schema.json; do
+  grep -qxF "put 644 usr/local/share/claude-agent/review/$f" "$I"; ok $? "install-box.sh installs review/$f mode 644"
+done
+SK=usr/local/share/claude-agent/review/skill/voicelog-pr-review
+for f in $(cd "$R" && find "$SK" -type f | sort); do
+  case "$f" in */scripts/*) m=755 ;; *) m=644 ;; esac
+  grep -qxF "put $m $f" "$I"; ok $? "install-box.sh installs $f mode $m"
+done
+HN=usr/local/share/claude-agent/review/harness
+for f in $(cd "$R" && find "$HN" -type f | sort); do
+  case "$f" in *.sh) m=755 ;; *) m=644 ;; esac
+  grep -qxF "put $m $f" "$I"; ok $? "install-box.sh installs $f mode $m"
+done
+grep -q 'claude-review-runner.service' "$I" && grep -E 'claude-review-runner.service' "$I" | grep -qv 'enable'; ok $? "install-box.sh installs the runner unit"
+! grep -E 'systemctl (enable|start|restart).*claude-review-runner' "$I" | grep -qv '^ *#\|echo'; ok $? "install-box.sh never enables or starts the runner"
+grep -E 'review-runner\.env' "$I" | grep -q '\[ ! -f /etc/claude-code/review-runner.env \]'; ok $? "review-runner.env is installed only when missing"
+grep -qE 'install -d -m 711 /var/lib/claude-review' "$I"; ok $? "install-box.sh creates /var/lib/claude-review (711)"
+grep -q 'Not started.*claude-review-runner' "$I" && grep -q 'add-review-user.sh' "$I" && grep -q 'enable --now claude-review-runner' "$I"; ok $? "the Not started note names the runner steps"
+grep -q 'request-review dhrutiman' "$C" && grep -q 'Agents never approve PRs' "$C"; ok $? "CLAUDE.md: request-review and the never-approve rule"
+grep -q 'later task' "$R/usr/local/share/claude-agent/review/UNATTENDED.md"; [ $? != 0 ]; ok $? "UNATTENDED.md has no build-process wording"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

@@ -1,0 +1,67 @@
+#!/usr/bin/python3 -I
+"""Ask a colleague's review agent to review a pull request.
+
+    request-review NAME https://github.com/<owner>/<repo>/pull/<n>
+    request-review NAME <owner>/<repo>#<n>
+
+NAME is the colleague whose agent reviews pull requests (Dhrutiman's, for the repos it covers). The request is left in
+your outbox; the Chat bot asks YOUR user for a yes first, then passes it to that agent. Nothing waits: the answer (the
+queue position, or why it was refused) arrives in your user's Chat DM. Exit 0: left. Exit 2: bad arguments.
+"""
+import os
+import pwd
+import re
+import sys
+
+INSTALLED = "/usr/local/bin/request-review"
+INSTALLED_LIB = "/usr/local/lib/claude-agent"
+USAGE = "usage: request-review NAME <https://github.com/OWNER/REPO/pull/N | OWNER/REPO#N>"
+URL_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/pull/([0-9]{1,9})(?:[/?#].*)?$", re.ASCII)
+SHORT_RE = re.compile(r"^([\w.-]+/[\w.-]+)#([0-9]{1,9})$", re.ASCII)
+
+
+def parse_pr(text):
+    """(repo, number) from a PR URL or owner/repo#N, else None."""
+    m = URL_RE.match(text) or SHORT_RE.match(text)
+    if not m or int(m.group(2)) < 1:
+        return None
+    return m.group(1), int(m.group(2))
+
+
+def lib_and_home(env, script_path):
+    """The installed copy ignores the environment (an agent must not pick another home); a copy elsewhere (the tests') may."""
+    if os.path.realpath(script_path) == INSTALLED:
+        return INSTALLED_LIB, pwd.getpwuid(os.getuid()).pw_dir
+    return (os.path.join(os.path.dirname(os.path.realpath(script_path)), "..", "lib", "claude-agent"),
+            env.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def main(argv):
+    args = list(argv)
+    if args[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    parsed = parse_pr(args[1]) if len(args) == 2 else None
+    if parsed is None:
+        print(USAGE, file=sys.stderr)
+        return 2
+    name = args[0]
+    lib, home = lib_and_home(os.environ, __file__)
+    sys.path.insert(0, lib)
+    import agent_outbox
+    repo, number = parsed
+    try:
+        agent_outbox.write_review(home, name, repo, number)
+    except ValueError as e:
+        print("request-review: %s\n%s" % (e, USAGE), file=sys.stderr)
+        return 2
+    except OSError as e:
+        print("request-review: %s" % e, file=sys.stderr)
+        return 1
+    print("Asked %s's agent to review %s#%d. Your OK is needed in Chat first; the answer arrives in your Chat DM."
+          % (name, repo, number))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

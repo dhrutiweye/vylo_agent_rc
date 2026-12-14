@@ -219,7 +219,7 @@ class ChatState:
         if kind == "ask_sent":
             return sum(1 for a in asks if a["from"] == user)
         if kind == "ask_received":      # only asks the asker approved: a refused or unanswered request is not the colleague's load
-            return sum(1 for a in asks if a["to"] == user and a["status"] not in NOT_APPROVED)
+            return sum(1 for a in asks if a["to"] == user and a["status"] not in NOT_APPROVED and not a.get("review"))
         raise ValueError("unknown count kind: %s" % kind)
 
     def running(self):
