@@ -132,6 +132,13 @@ class FakeHost:
             raise OSError("docker gone")
         return self.teardown_ok
 
+    def prune_unused_images(self):
+        self.prunes = getattr(self, "prunes", 0) + 1
+        if getattr(self, "prune_raises", False):
+            raise OSError("docker gone")
+        self.disk += getattr(self, "prune_frees", 0.0)
+        return True
+
     def owner_home(self):
         return self.home
 
@@ -288,6 +295,37 @@ class TestStack(Base):
         self.runner.tick()
         self.assertEqual(self.host.teardown_deep, [True])
         self.assertEqual(self.host.launched, [])
+
+    def test_gate_short_of_disk_prunes_unused_images_then_starts(self):
+        # 11 Dec: images a colleague's tests pulled held disk at 7.2 GB, and the stack teardown frees none of them.
+        self.want(1)
+        self.host.disk, self.host.prune_frees = 7.2, 9.0
+        self.runner.tick()
+        self.assertEqual(self.host.prunes, 1)
+        self.assertEqual(len(self.host.launched), 1)
+
+    def test_gate_short_of_memory_only_never_prunes_images(self):
+        self.want(1)
+        self.host.mem = 3.0
+        for _ in range(3):
+            self.runner.tick()
+        self.assertEqual(getattr(self.host, "prunes", 0), 0)
+
+    def test_gate_prunes_images_once_per_wait(self):
+        self.want(1)
+        self.host.disk = 4.0
+        for _ in range(4):
+            self.runner.tick()
+        self.assertEqual(self.host.prunes, 1)
+        self.assertEqual(self.host.launched, [])
+
+    def test_image_prune_that_raises_leaves_the_runner_waiting(self):
+        self.want(1)
+        self.host.disk, self.host.prune_raises = 4.0, True
+        self.runner.tick()
+        self.runner.tick()
+        self.assertEqual(self.host.launched, [])
+        self.assertEqual(self.entries(), [(1, SHA, "queued")])
 
     def test_gate_short_of_memory_only_asks_for_the_normal_clean(self):
         self.host.teardown_deep = []   # the start-up teardown is not this test's

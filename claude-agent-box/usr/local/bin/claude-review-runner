@@ -141,6 +141,21 @@ class SystemHost:
             return False
         return True
 
+    def prune_unused_images(self):
+        """docker image prune -a -f, as root: every image no container uses, whoever pulled or built it (the
+        nightly claude-agent-cleanup does the same). Volumes are never touched. True on success."""
+        try:
+            r = subprocess.run(["docker", "image", "prune", "-a", "-f"], capture_output=True, text=True,
+                               timeout=300, cwd="/")
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("unused image prune failed: %s", e)
+            return False
+        if r.returncode != 0:
+            log.warning("unused image prune exited %d: %s", r.returncode, (r.stderr or r.stdout).strip()[-300:])
+            return False
+        log.info("pruned unused images to free disk: %s", (r.stdout.strip().splitlines() or [""])[-1])
+        return True
+
     PROXY_NAME = "prreview-llm-proxy"
     PROXY_FILE = "/usr/local/lib/claude-agent/llm_alias_proxy.py"
 

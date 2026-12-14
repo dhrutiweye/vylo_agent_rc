@@ -387,15 +387,29 @@ class Runner:
     def _stack_ready_or_clear(self):
         """The gate; if it fails with no run and no review unit alive, a leftover stack may be what holds the memory:
         take it down once per wait episode and read the gate again. When disk is what is short, that teardown is the
-        deep one (build cache capped lower); base images and the Maven cache are kept either way."""
+        deep one (build cache capped lower), and if disk is still short every unused image goes too; the Maven
+        cache volumes are kept either way."""
         if self._stack_ready():
             return True
         if (not self._wait_torn_down and not self.state.get("current")
                 and self.host.running_review_units() == 0):
             self._wait_torn_down = True
             self._teardown(deep=self.host.disk_free_gb() < self.cfg["REVIEW_MIN_DISK_GB"])
-            return self._stack_ready()
+            if self._stack_ready():
+                return True
+            if self.host.disk_free_gb() < self.cfg["REVIEW_MIN_DISK_GB"]:
+                self._prune_images()
+                return self._stack_ready()
         return False
+
+    def _prune_images(self):
+        """Disk is still short after the stack is gone: remove every image no container uses (anyone's: they pull
+        back). Once per wait, never during a run. Never raises."""
+        try:
+            if not self.host.prune_unused_images():
+                log.warning("unused image prune failed")
+        except Exception:  # noqa: BLE001
+            log.exception("unused image prune raised")
 
     def _finish(self, entry, cur, rc):
         try:
